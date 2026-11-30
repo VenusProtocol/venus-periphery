@@ -237,7 +237,7 @@ contract SmartDCAHandler is Test {
     }
 
     function _swapData(uint32 pid) internal view returns (bytes memory) {
-        return mockSwapData(address(DCA.SWAP_HELPER()), pid);
+        return mockSwapData(address(DCA.swapHelper()), pid);
     }
 
     function _round(uint32 pid) internal view returns (ISmartDCA.Round memory r) {

@@ -120,8 +120,10 @@ contract Fork_SmartDCATest is Test {
         vm.createSelectFork(rpc, FORK_BLOCK);
         forkLive = true;
 
-        SmartDCA impl = new SmartDCA(COMPTROLLER, HUB_REGISTRY, ORACLE, SWAP_HELPER);
-        dca = SmartDCA(address(new ERC1967Proxy(address(impl), abi.encodeCall(SmartDCA.initialize, (ACM, reserve)))));
+        SmartDCA impl = new SmartDCA(COMPTROLLER, HUB_REGISTRY, ORACLE);
+        dca = SmartDCA(
+            address(new ERC1967Proxy(address(impl), abi.encodeCall(SmartDCA.initialize, (ACM, reserve, SWAP_HELPER))))
+        );
         _grantAdminCalls();
         vm.prank(SwapHelper(SWAP_HELPER).owner());
         SwapHelper(SWAP_HELPER).setBackendSigner(vm.addr(SIGNER_KEY));

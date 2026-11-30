@@ -55,11 +55,13 @@ const func: DeployFunction = async function ({ getNamedAccounts, deployments, ne
     await verify(adminLib.address, []);
   }
 
-  const constructorArgs = [comptroller, hubRegistry, resilientOracle, swapHelper];
+  const constructorArgs = [comptroller, hubRegistry, resilientOracle];
   console.log(
-    `SmartDCA constructor args: Comptroller ${comptroller}, HubRegistry ${hubRegistry}, ResilientOracle ${resilientOracle}, SwapHelper ${swapHelper}`,
+    `SmartDCA constructor args: Comptroller ${comptroller}, HubRegistry ${hubRegistry}, ResilientOracle ${resilientOracle}`,
   );
-  console.log(`SmartDCA initialize args: AccessControlManager ${accessControlManager}, reserve ${reserve}`);
+  console.log(
+    `SmartDCA initialize args: AccessControlManager ${accessControlManager}, reserve ${reserve}, SwapHelper ${swapHelper}`,
+  );
   const result = await deploy("SmartDCA", {
     contract: "SmartDCA",
     from: deployer,
@@ -72,7 +74,7 @@ const func: DeployFunction = async function ({ getNamedAccounts, deployments, ne
       proxyContract: "OptimizedTransparentUpgradeableProxy",
       execute: {
         methodName: "initialize",
-        args: [accessControlManager, reserve],
+        args: [accessControlManager, reserve, swapHelper],
       },
       viaAdminContract: {
         name: "DefaultProxyAdmin",

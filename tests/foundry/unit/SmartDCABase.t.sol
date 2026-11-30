@@ -75,9 +75,14 @@ abstract contract SmartDCABase is Test {
         // No pool fee here, so the amounts match the TD worked examples; fee tests set it back
         swapHelper.setFeeBps(0);
 
-        SmartDCA impl = new SmartDCA(address(comptroller), address(registry), address(oracle), address(swapHelper));
+        SmartDCA impl = new SmartDCA(address(comptroller), address(registry), address(oracle));
         dca = SmartDCA(
-            address(new ERC1967Proxy(address(impl), abi.encodeCall(SmartDCA.initialize, (address(acm), reserve))))
+            address(
+                new ERC1967Proxy(
+                    address(impl),
+                    abi.encodeCall(SmartDCA.initialize, (address(acm), reserve, address(swapHelper)))
+                )
+            )
         );
         acm.setAllowAll(address(this), true);
 

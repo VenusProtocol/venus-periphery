@@ -75,10 +75,6 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
     ResilientOracleInterface public immutable ORACLE;
 
-    /// @notice SwapHelper every swap goes through; it only runs a multicall signed by its backend signer
-    /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
-    SwapHelper public immutable SWAP_HELPER;
-
     /// @notice Fee rate on the interest part of each buy and of a cancel, in basis points
     uint16 public feeRateBps;
 
@@ -140,24 +136,24 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     /// @notice Routers a keeper swap may call or approve
     mapping(address router => bool) public allowedRouters;
 
-    /// @dev Storage gap for future upgrades; with the 12 slots above, SmartDCA's own state takes 50 slots
-    uint256[38] private __gap;
+    /// @notice SwapHelper every keeper swap goes through; it only runs a multicall signed by its backend signer
+    SwapHelper public swapHelper;
+
+    /// @dev Storage gap for future upgrades; with the 13 slots above, SmartDCA's own state takes 50 slots
+    uint256[37] private __gap;
 
     /**
      * @notice Sets the external contracts and disables initializers on the implementation
      * @param comptroller Core pool Comptroller
      * @param hubRegistry Liquidity Hub registry
      * @param oracle ResilientOracle
-     * @param swapHelper SwapHelper that runs the signed swap multicall
      * @custom:oz-upgrades-unsafe-allow constructor
      */
-    constructor(address comptroller, address hubRegistry, address oracle, address swapHelper) {
-        if (comptroller == address(0) || hubRegistry == address(0) || oracle == address(0) || swapHelper == address(0))
-            revert ZeroAddress();
+    constructor(address comptroller, address hubRegistry, address oracle) {
+        if (comptroller == address(0) || hubRegistry == address(0) || oracle == address(0)) revert ZeroAddress();
         COMPTROLLER = IComptroller(comptroller);
         HUB_REGISTRY = IHubRegistry(hubRegistry);
         ORACLE = ResilientOracleInterface(oracle);
-        SWAP_HELPER = SwapHelper(swapHelper);
         _disableInitializers();
     }
 
@@ -167,13 +163,15 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
      *      `forceBuy`, and a keeper swap's `minOut` at most 1% below the oracle value
      * @param accessControlManager_ AccessControlManager
      * @param reserve_ Receives fees and rewards
+     * @param swapHelper_ SwapHelper that runs the signed swap multicall
      */
-    function initialize(address accessControlManager_, address reserve_) external initializer {
-        if (reserve_ == address(0)) revert ZeroAddress();
+    function initialize(address accessControlManager_, address reserve_, address swapHelper_) external initializer {
+        if (reserve_ == address(0) || swapHelper_ == address(0)) revert ZeroAddress();
         __AccessControlled_init(accessControlManager_);
         __Pausable_init();
         __ReentrancyGuard_init();
         reserve = reserve_;
+        swapHelper = SwapHelper(swapHelper_);
         maxFeeRateBps = 2_000;
         maxSlippageBps = 10;
         minBuys = 2;
@@ -399,7 +397,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         uint256 assetOut = SmartDCAAdminLib.keeperSwap(
             allowedRouters,
             pair,
-            address(SWAP_HELPER),
+            address(swapHelper),
             ORACLE,
             stableIn,
             minOut,
@@ -632,6 +630,14 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         if (newReserve == address(0)) revert ZeroAddress();
         emit ReserveUpdated(reserve, newReserve);
         reserve = newReserve;
+    }
+
+    /// @inheritdoc ISmartDCA
+    function setSwapHelper(address newSwapHelper) external {
+        _checkAccessAllowed("setSwapHelper(address)");
+        if (newSwapHelper == address(0)) revert ZeroAddress();
+        emit SwapHelperUpdated(address(swapHelper), newSwapHelper);
+        swapHelper = SwapHelper(newSwapHelper);
     }
 
     /// @inheritdoc ISmartDCA

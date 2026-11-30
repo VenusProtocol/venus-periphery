@@ -446,6 +446,13 @@ interface ISmartDCA {
     event ReserveUpdated(address oldReserve, address newReserve);
 
     /**
+     * @notice Emitted when the SwapHelper keeper swaps go through changes
+     * @param oldSwapHelper Previous SwapHelper
+     * @param newSwapHelper New SwapHelper
+     */
+    event SwapHelperUpdated(address oldSwapHelper, address newSwapHelper);
+
+    /**
      * @notice Emitted when tokens not owed to plans or rounds are swept
      * @param token The token
      * @param to Receiver
@@ -927,6 +934,16 @@ interface ISmartDCA {
      * @custom:event Emits ReserveUpdated.
      */
     function setReserve(address newReserve) external;
+
+    /**
+     * @notice Sets the SwapHelper keeper swaps go through.
+     * @dev Safe mid round: a keeper swap leaves no stable in SwapHelper, so nothing is held by the old one. Routes
+     *      are signed for one SwapHelper, so the keeper must quote for the new one from the next swap on.
+     * @param newSwapHelper New SwapHelper
+     * @custom:access Controlled by AccessControlManager
+     * @custom:event Emits SwapHelperUpdated.
+     */
+    function setSwapHelper(address newSwapHelper) external;
 
     /**
      * @notice Lock time of the round after the pair's last settled round.

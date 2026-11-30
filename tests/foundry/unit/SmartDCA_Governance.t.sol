@@ -6,7 +6,7 @@ pragma solidity 0.8.28;
 import { AccessControlledV8 } from "@venusprotocol/governance-contracts/contracts/Governance/AccessControlledV8.sol";
 import { ISmartDCA } from "../../../contracts/SmartDCA/ISmartDCA.sol";
 import { MockERC20 } from "./mocks/MockERC20.sol";
-import { MockVToken } from "./mocks/SmartDCAMocks.sol";
+import { MockSwapHelper, MockVToken, mockSwapData } from "./mocks/SmartDCAMocks.sol";
 import { SmartDCABase } from "./SmartDCABase.t.sol";
 
 /// @dev Settings changed while a round runs, sweeps and rewards, and who can call what. Alice's plan puts 100 USDT in
@@ -126,6 +126,27 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
         assertGt(usdt.balanceOf(reserve), 0);
         _runRound(1);
         assertGt(usdt.balanceOf(newReserve), 0);
+    }
+
+    /// @dev A SwapHelper changed mid round takes the round's next swap; the old one is left holding nothing
+    function test_setSwapHelper_changedMidRound() public {
+        _start();
+        vm.prank(keeper);
+        dca.swapRoundPart(pairId, 50e18, ANY_QUOTE, _swapData(pairId));
+
+        MockSwapHelper newHelper = new MockSwapHelper();
+        newHelper.setRate(1e18 / 100_000);
+        newHelper.setFeeBps(0);
+        dca.setSwapHelper(address(newHelper));
+        // The mock route's `genericCall` targets the SwapHelper itself
+        dca.setAllowedRouter(address(newHelper), true);
+        vm.startPrank(keeper);
+        vm.expectCall(address(newHelper), abi.encodeWithSelector(MockSwapHelper.multicall.selector));
+        dca.swapRoundPart(pairId, 50.95e18, ANY_QUOTE, mockSwapData(address(newHelper), pairId));
+        dca.settleRound(pairId);
+        vm.stopPrank();
+        assertEq(_pair().lastSettledRound, NOV);
+        assertEq(usdt.balanceOf(address(swapHelper)), 0, "old SwapHelper holds no stable");
     }
 
     // ----- sweep and rewards -----
