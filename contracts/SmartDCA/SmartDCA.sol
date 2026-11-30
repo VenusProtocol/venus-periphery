@@ -191,7 +191,8 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     ) external nonReentrant whenNotPaused returns (uint256 planId) {
         if (owner == address(0)) revert ZeroAddress();
         Pair storage pair = _pair(pairId);
-        if (!pair.enabled || pair.paused) revert PairDisabled();
+        if (pair.paused) revert PairPaused();
+        if (!pair.enabled) revert PairDisabled();
         if (buys < minBuys || buys > maxBuys) revert InvalidBuys(buys, minBuys, maxBuys);
         uint256 minimum = minAmountPerBuy[pair.stable] * buys;
 
@@ -245,7 +246,8 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         Plan storage plan = _ownedActivePlan(planId);
         uint32 pairId = plan.pairId;
         Pair storage pair = pairs[pairId];
-        if (!pair.enabled || pair.paused) revert PairDisabled();
+        if (pair.paused) revert PairPaused();
+        if (!pair.enabled) revert PairDisabled();
 
         uint8 buysSettled = _restartSchedule(plan, pairId, pair);
         uint8 buysLeft = plan.scheduleBuys;
@@ -425,7 +427,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         if (rounds[pairId][pair.lastSettledRound + 1].stableRedeemed == 0) _startRound(pairId, pair);
         uint32 round = pair.lastSettledRound + 1;
         Round storage r = _startedRound(pairId, round);
-        // 0 only settles, for a round whose stable the keeper sold but did not settle
+        // 0 fills nothing, so the call only starts or settles the round
         if (stableOut != 0) {
             _checkStableLeft(r, stableOut);
             (uint256 assetOut, uint256 quotedOut, uint256 minOut) = SmartDCAAdminLib.forceBuyFill(

@@ -486,10 +486,10 @@ interface ISmartDCA {
     /// @notice A pair was added with the same token as stable and asset.
     error SameTokens();
 
-    /// @notice A plan was created or topped up on a disabled or paused pair.
+    /// @notice A plan was created or topped up on a disabled pair.
     error PairDisabled();
 
-    /// @notice A round call or `forceBuy` was made on a paused pair.
+    /// @notice A round call, `forceBuy`, a new plan or a top up was made on a paused pair.
     error PairPaused();
 
     /// @notice A pair with this stable and asset already exists.
@@ -592,9 +592,10 @@ interface ISmartDCA {
      *      after it from the lock time on. During an overrun (a round still running past the next 15th) that is the
      *      round right after the running one, not the calendar month.
      *
-     *      Reverts if `owner` is the zero address, if the pair is unknown, disabled or paused, if `buys` is outside `minBuys`
-     *      to `maxBuys`, or if the stable received is under `minAmountPerBuy` of the stable times `buys`. The stable
-     *      received is counted as a balance change, so for a token that charges a transfer fee it is below `amount`.
+     *      Reverts if `owner` is the zero address, if the pair is unknown, disabled or paused, if `buys` is outside
+     *      `minBuys` to `maxBuys`, or if the stable received is under `minAmountPerBuy` of the stable times `buys`. The
+     *      stable received is counted as a balance change, so for a token that charges a transfer fee it is below
+     *      `amount`.
      * @param pairId Pair to buy on
      * @param amount Stable amount to deposit, in the stable's decimals
      * @param buys Number of monthly buys
@@ -611,8 +612,8 @@ interface ISmartDCA {
      *      so far is kept aside, and the stable still waiting plus the new deposit is split evenly over the buys left.
      *
      *      Reverts if the plan is in a round past its lock time that has not settled, if every buy has settled, if
-     *      the pair is disabled or paused, or if the stable received, counted as a balance change, is under `minAmountPerBuy`
-     *      times the buys left.
+     *      the pair is disabled or paused, or if the stable received, counted as a balance change, is under
+     *      `minAmountPerBuy` times the buys left.
      * @param planId The plan
      * @param amount Stable amount to add, in the stable's decimals
      * @custom:event Emits RoundSettled for each empty round it settles first, and PlanToppedUp.
@@ -702,7 +703,7 @@ interface ISmartDCA {
      *      (`QuoteBelowOracle`). The swap must return at least `minOut`, and all of `stableIn` must be sold:
      *      no stable may come back to SmartDCA or stay in SwapHelper. Every `genericCall` target and `approveMax`
      *      spender in the multicall must be on `allowedRouters`, and every `sweep` must send the pair's stable or
-     *      asset to SmartDCA.
+     *      asset to SmartDCA. Reverts with `PairPaused` while the pair is paused.
      * @param pairId The pair
      * @param stableIn Stable amount to sell, in the stable's decimals
      * @param quotedOut Fresh quote for `stableIn`, in the asset's decimals, with pool fees already taken; must not
@@ -718,7 +719,7 @@ interface ISmartDCA {
      *         source and moves the pair's indexes, which credits every plan in the round.
      * @dev Reverts while the asset's source refuses the deposit (a Core supply cap or a mint pause); the keeper
      *      retries until it goes through. Rounds with nothing to buy that are already past their lock time are
-     *      settled right after.
+     *      settled right after. Reverts with `PairPaused` while the pair is paused.
      * @param pairId The pair
      * @custom:event Emits RoundSettled.
      */
@@ -736,7 +737,8 @@ interface ISmartDCA {
      *      balance change, and must be at least the oracle value of `stableOut` less `fallbackSlippageBps`, rounded
      *      up (`SlippageExceeded`); then `stableOut` is sent to the caller. `stableOut` must be at most the round's
      *      `stableToSwap`. A round can be filled over several calls, and the keeper can keep swapping the same round
-     *      in between. `stableOut = 0` only settles a round whose stable is all swapped.
+     *      in between. `stableOut = 0` fills nothing: it starts the round if needed and settles it when no stable is
+     *      left. Reverts with `PairPaused` while the pair is paused.
      * @param pairId The pair
      * @param stableOut Stable amount the caller takes, in the stable's decimals; 0 to only settle
      * @param assetIn Asset amount the caller pays, in the asset's decimals
@@ -882,9 +884,10 @@ interface ISmartDCA {
     /**
      * @notice Pauses or unpauses one pair: stops its round calls, `forceBuy`, new plans and top ups. Other pairs keep
      *         running.
-     * @dev Users of the pair can still withdraw, cancel, claim and transfer. A plan in a round past its lock time
-     *      still cannot cancel until that round settles (`PlanInRunningRound`), so it waits for the unpause. Rounds
-     *      whose lock time passes while paused run one after another once unpaused.
+     * @dev Users of the pair can still withdraw, cancel, claim and transfer, and those calls still redeem from the
+     *      pair's yield sources; `pause` stops them too. A plan in a round past its lock time still cannot cancel
+     *      until that round settles (`PlanInRunningRound`), so it waits for the unpause. Rounds whose lock time passes
+     *      while paused run one after another once unpaused.
      * @param pairId The pair
      * @param paused_ True to pause, false to unpause
      * @custom:access Controlled by AccessControlManager

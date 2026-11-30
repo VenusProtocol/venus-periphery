@@ -683,8 +683,10 @@ contract SmartDCA_RoundsTest is SmartDCABase {
         usdt.mint(alice, 100e18);
         vm.startPrank(alice);
         usdt.approve(address(dca), 100e18);
-        vm.expectRevert(ISmartDCA.PairDisabled.selector);
+        vm.expectRevert(ISmartDCA.PairPaused.selector);
         dca.createPlan(pairId, 100e18, 2, alice);
+        vm.expectRevert(ISmartDCA.PairPaused.selector);
+        dca.topUpPlan(aliceId, 100e18);
         // Alice's plan is in the locked round, so it waits; what she bought can still be withdrawn
         vm.expectRevert(ISmartDCA.PlanInRunningRound.selector);
         dca.cancelPlan(aliceId, false, alice);
