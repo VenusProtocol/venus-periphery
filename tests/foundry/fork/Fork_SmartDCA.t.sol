@@ -221,6 +221,7 @@ contract Fork_SmartDCATest is Test {
         vm.mockCall(ORACLE, abi.encodeCall(IOraclePrice.getPrice, (BTCB)), abi.encode(btcbPrice));
         deal(BTCB, address(this), 1e18);
         IERC20(BTCB).approve(address(dca), type(uint256).max);
+        uint256 usdtBefore = IERC20(USDT).balanceOf(address(this));
 
         // 0 starts the round and fills nothing
         dca.forceBuy(pairId, 0, 0);
@@ -233,7 +234,7 @@ contract Fork_SmartDCATest is Test {
 
         (, , , , uint256 assetBought, , , , , , ) = dca.rounds(pairId, settledBefore + 1);
         assertEq(assetBought, paid, "the BTCB paid in");
-        assertEq(IERC20(USDT).balanceOf(address(this)), stableNet, "the Guardian took the round's USDT");
+        assertEq(IERC20(USDT).balanceOf(address(this)) - usdtBefore, stableNet, "the Guardian took the round's USDT");
 
         vm.prank(alice);
         dca.withdrawBought(planId, type(uint256).max, false, alice);
@@ -669,7 +670,9 @@ contract Fork_SmartDCATest is Test {
         calls[3] = abi.encodeCall(SwapHelper.sweep, (IERC20Upgradeable(asset), address(dca)));
 
         uint256 deadline = block.timestamp + 1 hours;
-        bytes32 salt = keccak256(abi.encode(pid, settled, amountIn, key, block.timestamp));
+        // Salted with the stable left, so each swap of a round gets its own salt, even two equal ones in one block
+        (, , , uint256 stableToSwap, , , , , , , ) = dca.rounds(pid, settled + 1);
+        bytes32 salt = keccak256(abi.encode(pid, settled, stableToSwap, amountIn, key, block.timestamp));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, _digest(calls, deadline, salt));
         return abi.encodeCall(SwapHelper.multicall, (calls, deadline, salt, abi.encodePacked(r, s, v)));
     }
