@@ -206,7 +206,7 @@ contract Fork_SmartDCATest is Test {
     // ---------------------------------------------------------------- forceBuy
 
     /// @dev Backend down (SwapHelper's signer replaced): the Guardian buys the round's USDT with BTCB it holds, in 2
-    ///      fills, each at least the live oracle value less 0.5%
+    ///      fills, each at least the live oracle value less 0.1%
     function test_forceBuy_guardianPaysBtcbWithoutTheBackend() public onlyFork {
         uint256 planId = _create(alice, pairId, DEPOSIT, 2);
         vm.prank(SwapHelper(SWAP_HELPER).owner());

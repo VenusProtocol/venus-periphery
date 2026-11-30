@@ -87,7 +87,7 @@ contract SmartDCA_EventsTest is SmartDCABase {
         dca.setYieldSource(pairId, ISmartDCA.Side.Stable, ISmartDCA.SourceKind.Core, address(vUSDT));
     }
 
-    /// @dev A `forceBuy` fill carries the oracle value of the stable taken as `quotedOut`, and 0.5% less as
+    /// @dev A `forceBuy` fill carries the oracle value of the stable taken as `quotedOut`, and 0.1% less as
     ///      `minOut`
     function test_forceBuyFillCarriesTheOracleQuote() public {
         _create(alice, 1200e18, 12);
@@ -95,7 +95,7 @@ contract SmartDCA_EventsTest is SmartDCABase {
         btcb.approve(address(dca), 1e15);
         vm.warp(NOV_LOCK + 24 hours);
         vm.expectEmit(address(dca));
-        emit ISmartDCA.RoundPartSwapped(pairId, NOV, 100e18, 1e15, 1e15, 0.995e15);
+        emit ISmartDCA.RoundPartSwapped(pairId, NOV, 100e18, 1e15, 1e15, 0.999e15);
         dca.forceBuy(pairId, 100e18, 1e15);
     }
 

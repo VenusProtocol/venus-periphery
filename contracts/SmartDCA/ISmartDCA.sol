@@ -291,7 +291,7 @@ interface ISmartDCA {
      * @param assetOut Asset amount received
      * @param quotedOut Asset amount the keeper's quote promised for `stableIn`, or in `forceBuy` its oracle value
      * @param minOut Least asset amount allowed: `quotedOut` less `maxSlippageBps`, or in `forceBuy` less
-     *        `fallbackSlippageBps`, rounded up
+     *        `forceBuyMaxDeviationBps`, rounded up
      */
     event RoundPartSwapped(
         uint32 indexed pairId,
@@ -461,11 +461,11 @@ interface ISmartDCA {
     event TokenSwept(address indexed token, address indexed to, uint256 amount);
 
     /**
-     * @notice Emitted when the `forceBuy` price bound changes
-     * @param oldSlippageBps Previous bound, in basis points
-     * @param newSlippageBps New bound, in basis points
+     * @notice Emitted when `forceBuyMaxDeviationBps` changes
+     * @param oldMaxDeviationBps Previous value, in basis points
+     * @param newMaxDeviationBps New value, in basis points
      */
-    event FallbackSlippageUpdated(uint16 oldSlippageBps, uint16 newSlippageBps);
+    event ForceBuyMaxDeviationUpdated(uint16 oldMaxDeviationBps, uint16 newMaxDeviationBps);
 
     /**
      * @notice Emitted when a router is added to or removed from the keeper swap allowlist
@@ -539,7 +539,7 @@ interface ISmartDCA {
     error StableLeft(uint256 stableLeft);
 
     /// @notice Less asset arrived than `minOut`: the keeper's quote less `maxSlippageBps` in a keeper swap, or the
-    ///         oracle value of the stable taken less `fallbackSlippageBps` in `forceBuy`.
+    ///         oracle value of the stable taken less `forceBuyMaxDeviationBps` in `forceBuy`.
     error SlippageExceeded(uint256 assetOut, uint256 minOut);
 
     /// @notice A keeper swap's `minOut` is more than `maxOracleDeviationBps` below the oracle value of the part.
@@ -734,7 +734,7 @@ interface ISmartDCA {
      *      SmartDCA swaps nothing itself: how the caller gets the asset (its own funds, a flash loan) is up to it.
      *
      *      The caller must first `approve` SmartDCA for `assetIn` of the asset. The asset is pulled and counted as a
-     *      balance change, and must be at least the oracle value of `stableOut` less `fallbackSlippageBps`, rounded
+     *      balance change, and must be at least the oracle value of `stableOut` less `forceBuyMaxDeviationBps`, rounded
      *      up (`SlippageExceeded`); then `stableOut` is sent to the caller. `stableOut` must be at most the round's
      *      `stableToSwap`. A round can be filled over several calls, and the keeper can keep swapping the same round
      *      in between. `stableOut = 0` fills nothing: it starts the round if needed and settles it when no stable is
@@ -915,11 +915,11 @@ interface ISmartDCA {
 
     /**
      * @notice Sets how far below the oracle value of the stable it takes a `forceBuy` caller can pay.
-     * @param newSlippageBps New bound in basis points, up to `MAX_SLIPPAGE_BPS`
+     * @param newMaxDeviationBps New value in basis points, up to `MAX_SLIPPAGE_BPS`
      * @custom:access Controlled by AccessControlManager
-     * @custom:event Emits FallbackSlippageUpdated.
+     * @custom:event Emits ForceBuyMaxDeviationUpdated.
      */
-    function setFallbackSlippage(uint16 newSlippageBps) external;
+    function setForceBuyMaxDeviation(uint16 newMaxDeviationBps) external;
 
     /**
      * @notice Adds or removes a router that keeper swaps may call or approve.

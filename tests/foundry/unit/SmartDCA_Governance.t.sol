@@ -209,8 +209,8 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
         );
         vm.expectRevert(_unauthorized("setPairPaused(uint32,bool)"));
         dca.setPairPaused(pairId, true);
-        vm.expectRevert(_unauthorized("setFallbackSlippage(uint16)"));
-        dca.setFallbackSlippage(10);
+        vm.expectRevert(_unauthorized("setForceBuyMaxDeviation(uint16)"));
+        dca.setForceBuyMaxDeviation(10);
         vm.stopPrank();
     }
 

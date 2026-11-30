@@ -8,13 +8,13 @@ import { ISmartDCA } from "../../../contracts/SmartDCA/ISmartDCA.sol";
 import { SmartDCABase } from "./SmartDCABase.t.sol";
 
 /// @dev Alice's plan puts 100 USDT in each round. The oracle prices BTCB at 100,000 USDT, so the round's 100 USDT is
-///      worth 0.001 BTCB, and at the 0.5% bound the caller must pay at least 0.000995 BTCB for it. This test contract
+///      worth 0.001 BTCB, and at the 0.1% bound the caller must pay at least 0.000999 BTCB for it. This test contract
 ///      is the caller (the Guardian).
 contract SmartDCA_ForceBuyTest is SmartDCABase {
     /// @dev `forceBuy` opens 24 h after the November round's start
     uint256 internal constant FORCE_BUY_AT = NOV_LOCK + 24 hours;
     uint256 internal constant ROUND_VALUE = 1e15;
-    uint256 internal constant MIN_IN = 0.995e15;
+    uint256 internal constant MIN_IN = 0.999e15;
 
     address internal stranger = makeAddr("stranger");
     uint256 internal planId;
@@ -68,7 +68,7 @@ contract SmartDCA_ForceBuyTest is SmartDCABase {
         assertEq(_pair().lastSettledRound, NOV);
     }
 
-    /// @dev The floor is the oracle value less 0.5%, rounded up: 1 wei under it reverts, the floor itself fills
+    /// @dev The floor is the oracle value less 0.1%, rounded up: 1 wei under it reverts, the floor itself fills
     function test_forceBuy_revertsBelowTheOracleFloor() public {
         vm.warp(FORCE_BUY_AT);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.SlippageExceeded.selector, MIN_IN - 1, MIN_IN));
@@ -78,13 +78,13 @@ contract SmartDCA_ForceBuyTest is SmartDCABase {
         assertEq(_pair().lastSettledRound, NOV);
     }
 
-    /// @dev 7.0000000000001 USDT at 100,000 is 70,000,000,000,001 wei of BTCB. 99.5% of that is
-    ///      69,650,000,000,000.995 wei, so the floor rounds up to 69,650,000,000,001 and the round never gets less
+    /// @dev 7.0000000000001 USDT at 100,000 is 70,000,000,000,001 wei of BTCB. 99.9% of that is
+    ///      69,930,000,000,000.999 wei, so the floor rounds up to 69,930,000,000,001 and the round never gets less
     ///      than the bound.
     function test_forceBuy_floorRoundsUp() public {
         vm.warp(FORCE_BUY_AT);
         uint256 stableOut = 7e18 + 1e5;
-        uint256 floor = 69_650_000_000_001;
+        uint256 floor = 69_930_000_000_001;
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.SlippageExceeded.selector, floor - 1, floor));
         dca.forceBuy(pairId, stableOut, floor - 1);
         dca.forceBuy(pairId, stableOut, floor);
@@ -104,7 +104,7 @@ contract SmartDCA_ForceBuyTest is SmartDCABase {
         assertEq(_round(NOV).assetBought, ROUND_VALUE);
     }
 
-    /// @dev The keeper sold everything but did not settle; `stableOut = 0` only settles
+    /// @dev The keeper sold everything but did not settle; `stableOut = 0` settles it
     function test_forceBuy_zeroOnlySettles() public {
         vm.warp(NOV_LOCK);
         vm.startPrank(keeper);
@@ -152,16 +152,16 @@ contract SmartDCA_ForceBuyTest is SmartDCABase {
         dca.forceBuy(pairId, 100e18, ROUND_VALUE);
     }
 
-    function test_setFallbackSlippage() public {
-        assertEq(dca.fallbackSlippageBps(), 50);
+    function test_setForceBuyMaxDeviation() public {
+        assertEq(dca.forceBuyMaxDeviationBps(), 10);
 
         vm.expectEmit(address(dca));
-        emit ISmartDCA.FallbackSlippageUpdated(50, 100);
-        dca.setFallbackSlippage(100);
-        assertEq(dca.fallbackSlippageBps(), 100);
+        emit ISmartDCA.ForceBuyMaxDeviationUpdated(10, 100);
+        dca.setForceBuyMaxDeviation(100);
+        assertEq(dca.forceBuyMaxDeviationBps(), 100);
 
         vm.expectRevert(ISmartDCA.AboveHardCap.selector);
-        dca.setFallbackSlippage(101);
+        dca.setForceBuyMaxDeviation(101);
 
         vm.prank(stranger);
         vm.expectRevert(
@@ -169,9 +169,9 @@ contract SmartDCA_ForceBuyTest is SmartDCABase {
                 AccessControlledV8.Unauthorized.selector,
                 stranger,
                 address(dca),
-                "setFallbackSlippage(uint16)"
+                "setForceBuyMaxDeviation(uint16)"
             )
         );
-        dca.setFallbackSlippage(1);
+        dca.setForceBuyMaxDeviation(1);
     }
 }

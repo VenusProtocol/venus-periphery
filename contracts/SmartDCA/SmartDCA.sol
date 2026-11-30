@@ -54,7 +54,7 @@ import { ISmartDCA } from "./ISmartDCA.sol";
 contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, ReentrancyGuardUpgradeable {
     using SafeERC20 for IERC20;
 
-    /// @notice Highest slippage bound governance can set, for keeper swaps and for `forceBuy`, in basis points (1%)
+    /// @notice Highest `maxSlippageBps` or `forceBuyMaxDeviationBps` governance can set, in basis points (1%)
     uint16 public constant MAX_SLIPPAGE_BPS = 100;
 
     /// @notice Highest number of buys a plan can have (10 years of monthly buys)
@@ -97,7 +97,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     uint16 public maxFeeRateBps;
 
     /// @notice Most a `forceBuy` caller can pay below the oracle value of the stable it takes, in basis points
-    uint16 public fallbackSlippageBps;
+    uint16 public forceBuyMaxDeviationBps;
 
     /// @notice Month of round 0, counted as `year * 12 + (month - 1)`; set once at deploy
     uint32 public anchorMonth;
@@ -159,7 +159,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
 
     /**
      * @notice Initializes the proxy with the launch parameters
-     * @dev Fee rate 0 with a cap of 20%, slippage bound 0.1%, 2 to 60 buys per plan, a 0.5% price bound for
+     * @dev Fee rate 0 with a cap of 20%, slippage bound 0.1%, 2 to 60 buys per plan, a 0.1% deviation bound for
      *      `forceBuy`, and a keeper swap's `minOut` at most 1% below the oracle value
      * @param accessControlManager_ AccessControlManager
      * @param reserve_ Receives fees and rewards
@@ -176,7 +176,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         maxSlippageBps = 10;
         minBuys = 2;
         maxBuys = 60;
-        fallbackSlippageBps = 50;
+        forceBuyMaxDeviationBps = 10;
         maxOracleDeviationBps = 100;
         // Round 0 is the latest 15th already passed, so every later round is still ahead
         anchorMonth = uint32(SmartDCAMath.latestStartedMonth(block.timestamp));
@@ -435,7 +435,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
                 ORACLE,
                 stableOut,
                 assetIn,
-                fallbackSlippageBps
+                forceBuyMaxDeviationBps
             );
             _recordPart(pairId, round, r, stableOut, assetOut, quotedOut, minOut);
         }
@@ -611,11 +611,11 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     }
 
     /// @inheritdoc ISmartDCA
-    function setFallbackSlippage(uint16 newSlippageBps) external {
-        _checkAccessAllowed("setFallbackSlippage(uint16)");
-        if (newSlippageBps > MAX_SLIPPAGE_BPS) revert AboveHardCap();
-        emit FallbackSlippageUpdated(fallbackSlippageBps, newSlippageBps);
-        fallbackSlippageBps = newSlippageBps;
+    function setForceBuyMaxDeviation(uint16 newMaxDeviationBps) external {
+        _checkAccessAllowed("setForceBuyMaxDeviation(uint16)");
+        if (newMaxDeviationBps > MAX_SLIPPAGE_BPS) revert AboveHardCap();
+        emit ForceBuyMaxDeviationUpdated(forceBuyMaxDeviationBps, newMaxDeviationBps);
+        forceBuyMaxDeviationBps = newMaxDeviationBps;
     }
 
     /// @inheritdoc ISmartDCA

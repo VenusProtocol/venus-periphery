@@ -93,27 +93,27 @@ library SmartDCAAdminLib {
      * @notice Takes `assetIn` of the pair's asset from the caller and sends it `stableOut` of the stable, for
      *         `forceBuy`
      * @dev The asset is counted as a balance change, so a token that charges a transfer fee counts against the
-     *      caller. Reverts with `SlippageExceeded` if it is below the oracle value of `stableOut` less `slippageBps`,
-     *      rounded up so the round never gets less than the bound.
+     *      caller. Reverts with `SlippageExceeded` if it is below the oracle value of `stableOut` less
+     *      `maxDeviationBps`, rounded up so the round never gets less than the bound.
      * @param pair The pair
      * @param oracle Oracle for both tokens' prices
      * @param stableOut Stable amount the caller takes
      * @param assetIn Asset amount the caller pays
-     * @param slippageBps Most the caller can pay below the oracle value of `stableOut`, in basis points
+     * @param maxDeviationBps Most the caller can pay below the oracle value of `stableOut`, in basis points
      * @return assetOut Asset amount received
      * @return quotedOut Oracle value of `stableOut` in the asset
-     * @return minOut `quotedOut` less `slippageBps`, rounded up
+     * @return minOut `quotedOut` less `maxDeviationBps`, rounded up
      */
     function forceBuyFill(
         ISmartDCA.Pair storage pair,
         ResilientOracleInterface oracle,
         uint256 stableOut,
         uint256 assetIn,
-        uint256 slippageBps
+        uint256 maxDeviationBps
     ) external returns (uint256 assetOut, uint256 quotedOut, uint256 minOut) {
         IERC20 asset = IERC20(pair.asset);
         quotedOut = _oracleValue(oracle, pair.stable, address(asset), stableOut);
-        minOut = Math.mulDiv(quotedOut, SmartDCAMath.BPS - slippageBps, SmartDCAMath.BPS, Math.Rounding.Up);
+        minOut = Math.mulDiv(quotedOut, SmartDCAMath.BPS - maxDeviationBps, SmartDCAMath.BPS, Math.Rounding.Up);
 
         uint256 assetBefore = asset.balanceOf(address(this));
         asset.safeTransferFrom(msg.sender, address(this), assetIn);
