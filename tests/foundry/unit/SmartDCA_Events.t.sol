@@ -6,7 +6,7 @@ pragma solidity 0.8.28;
 import { Vm } from "forge-std/Vm.sol";
 import { ISmartDCA } from "../../../contracts/SmartDCA/ISmartDCA.sol";
 import { SmartDCALens } from "../../../contracts/SmartDCA/SmartDCALens.sol";
-import { MockPancakeV3Router, MockVToken } from "./mocks/SmartDCAMocks.sol";
+import { MockVToken } from "./mocks/SmartDCAMocks.sol";
 import { SmartDCABase } from "./SmartDCABase.t.sol";
 
 /// @dev Event arguments on the plan, source and `forceBuy` paths
@@ -87,16 +87,16 @@ contract SmartDCA_EventsTest is SmartDCABase {
         dca.setYieldSource(pairId, ISmartDCA.Side.Stable, ISmartDCA.SourceKind.Core, address(vUSDT));
     }
 
-    /// @dev A `forceBuy` swap carries the oracle value of `stableIn` as `quotedOut`, and 0.5% less as `minOut`
-    function test_forceBuySwapCarriesTheOracleQuote() public {
-        MockPancakeV3Router router = new MockPancakeV3Router();
-        router.setRate(1e18 / 100_000);
-        dca.setFallbackRoute(pairId, address(router), abi.encodePacked(address(usdt), uint24(500), address(btcb)));
+    /// @dev A `forceBuy` fill carries the oracle value of the stable taken as `quotedOut`, and 0.5% less as
+    ///      `minOut`
+    function test_forceBuyFillCarriesTheOracleQuote() public {
         _create(alice, 1200e18, 12);
+        btcb.mint(address(this), 1e15);
+        btcb.approve(address(dca), 1e15);
         vm.warp(NOV_LOCK + 24 hours);
         vm.expectEmit(address(dca));
         emit ISmartDCA.RoundPartSwapped(pairId, NOV, 100e18, 1e15, 1e15, 0.995e15);
-        dca.forceBuy(pairId, 100e18);
+        dca.forceBuy(pairId, 100e18, 1e15);
     }
 
     /// @dev Empty rounds settle with every amount 0 and emit no `RoundLocked`

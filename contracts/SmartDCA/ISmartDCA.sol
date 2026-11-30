@@ -128,16 +128,6 @@ interface ISmartDCA {
     }
 
     /**
-     * @notice A pair's PancakeSwap V3 route for `forceBuy`, set by governance
-     * @param router PancakeSwap V3 SwapRouter; zero means the pair has no route and `forceBuy` reverts
-     * @param path Pools from the stable to the asset, packed as `stable, fee, asset` or with more hops
-     */
-    struct FallbackRoute {
-        address router;
-        bytes path;
-    }
-
-    /**
      * @notice A plan. Round calls never write it; its progress is read from the pair and round records.
      * @dev A top up restarts the schedule: what was bought so far moves to `assetUnitsCarried`, and the `schedule`
      *      fields then describe only the buys still left. The plan's buys in total are
@@ -298,7 +288,7 @@ interface ISmartDCA {
      * @param assetOut Asset amount received
      * @param quotedOut Asset amount the keeper's quote promised for `stableIn`, or in `forceBuy` its oracle value
      * @param minOut Least asset amount allowed: `quotedOut` less `maxSlippageBps`, or in `forceBuy` less
-     *        `fallbackSlippageBps`
+     *        `fallbackSlippageBps`, rounded up
      */
     event RoundPartSwapped(
         uint32 indexed pairId,
@@ -454,15 +444,7 @@ interface ISmartDCA {
     event TokenSwept(address indexed token, address indexed to, uint256 amount);
 
     /**
-     * @notice Emitted when a pair's `forceBuy` route is set
-     * @param pairId The pair
-     * @param router PancakeSwap V3 SwapRouter, zero to remove the route
-     * @param path Packed pool path from the stable to the asset
-     */
-    event FallbackRouteUpdated(uint32 indexed pairId, address router, bytes path);
-
-    /**
-     * @notice Emitted when the `forceBuy` slippage bound changes
+     * @notice Emitted when the `forceBuy` price bound changes
      * @param oldSlippageBps Previous bound, in basis points
      * @param newSlippageBps New bound, in basis points
      */
@@ -505,8 +487,7 @@ interface ISmartDCA {
     ///         other than SmartDCA.
     error SwapCallNotAllowed();
 
-    /// @notice The swap did not sell all of `stableIn`: in a keeper swap some of it came back to SmartDCA or stayed in
-    ///         SwapHelper; in `forceBuy` the router took less than `stableIn`.
+    /// @notice A keeper swap did not sell all of `stableIn`: some of it came back to SmartDCA or stayed in SwapHelper.
     error PartNotFullySwapped(uint256 stableIn, uint256 stableSpent);
 
     /// @notice The yield source is not a registered Hub, or not a listed Core vToken, of the token.
@@ -537,8 +518,8 @@ interface ISmartDCA {
     /// @notice The round cannot settle while it has stable left to swap.
     error StableLeft(uint256 stableLeft);
 
-    /// @notice The swap returned less than `minOut`: the keeper's quote less `maxSlippageBps` in a keeper swap, or the
-    ///         oracle value of `stableIn` less `fallbackSlippageBps` in `forceBuy`.
+    /// @notice Less asset arrived than `minOut`: the keeper's quote less `maxSlippageBps` in a keeper swap, or the
+    ///         oracle value of the stable taken less `fallbackSlippageBps` in `forceBuy`.
     error SlippageExceeded(uint256 assetOut, uint256 minOut);
 
     /// @notice A keeper swap's `minOut` is more than `maxOracleDeviationBps` below the oracle value of the part.
@@ -579,9 +560,6 @@ interface ISmartDCA {
 
     /// @notice A parameter is outside its allowed range.
     error InvalidParameter();
-
-    /// @notice `forceBuy` was called on a pair with no route.
-    error NoFallbackRoute(uint32 pairId);
 
     /**
      * @notice Deposits `amount` of the pair's stable and starts a plan of `buys` monthly buys, owned by `owner`.
@@ -727,25 +705,26 @@ interface ISmartDCA {
     function settleRound(uint32 pairId) external;
 
     /**
-     * @notice Swaps `stableIn` of the pair's running round without the keeper or the backend: starts the round if
-     *         needed, swaps on the pair's PancakeSwap V3 route, and settles the round once no stable is left.
+     * @notice Buys part or all of the pair's running round from the caller without the keeper or the backend: the
+     *         caller pays `assetIn` of the asset and takes `stableOut` of the round's stable. Starts the round if
+     *         needed, and settles it once no stable is left.
      * @dev Callable from `FALLBACK_DELAY` (24 h) after the round's start until it settles; before that it reverts with
      *      `RoundNotStarted`, carrying the time it opens. For a crisis such as the keeper or the backend being down.
-     *      The swap needs no signed route: it approves only `stableIn`, calls the router's `exactInput`, and reverts
-     *      if the router took less than `stableIn` or if the asset that arrived is below the oracle value of
-     *      `stableIn` less `fallbackSlippageBps`. The router is the PancakeSwap V3 SwapRouter, and
-     *      `fallbackSlippageBps` starts at 0.5%.
+     *      SmartDCA swaps nothing itself: how the caller gets the asset (its own funds, a flash loan) is up to it.
      *
-     *      `stableIn` must be at most the round's `stableToSwap`. A large round can be swapped over several calls,
-     *      sent apart, so each one moves the pool less, and the keeper can keep swapping the same round in between.
-     *      `stableIn = 0` only settles a round whose stable is all swapped.
+     *      The caller must first `approve` SmartDCA for `assetIn` of the asset. The asset is pulled and counted as a
+     *      balance change, and must be at least the oracle value of `stableOut` less `fallbackSlippageBps`, rounded
+     *      up (`SlippageExceeded`); then `stableOut` is sent to the caller. `stableOut` must be at most the round's
+     *      `stableToSwap`. A round can be filled over several calls, and the keeper can keep swapping the same round
+     *      in between. `stableOut = 0` only settles a round whose stable is all swapped.
      * @param pairId The pair
-     * @param stableIn Stable amount to sell, in the stable's decimals; 0 to only settle
+     * @param stableOut Stable amount the caller takes, in the stable's decimals; 0 to only settle
+     * @param assetIn Asset amount the caller pays, in the asset's decimals
      * @custom:access Controlled by AccessControlManager (Guardian)
      * @custom:event On the first call of a round, the events of `startRound`. Then RoundPartSwapped, and
      *      RoundSettled once no stable is left.
      */
-    function forceBuy(uint32 pairId, uint256 stableIn) external;
+    function forceBuy(uint32 pairId, uint256 stableOut, uint256 assetIn) external;
 
     /**
      * @notice Settles the pair's rounds with nothing to buy, and emits `RoundLocked` once the next round is locked.
@@ -898,19 +877,7 @@ interface ISmartDCA {
     function sweepToken(address token, address to) external;
 
     /**
-     * @notice Sets the route `forceBuy` swaps a pair on.
-     * @dev Not checked against the pair's tokens: a path that does not start with the stable cannot pull it, and one
-     *      that does not end with the asset adds nothing to SmartDCA's asset balance, so the swap reverts either way.
-     * @param pairId The pair
-     * @param router PancakeSwap V3 SwapRouter, zero to remove the route
-     * @param path Packed pool path from the stable to the asset, for example `abi.encodePacked(USDT, 500, BTCB)`
-     * @custom:access Controlled by AccessControlManager
-     * @custom:event Emits FallbackRouteUpdated.
-     */
-    function setFallbackRoute(uint32 pairId, address router, bytes calldata path) external;
-
-    /**
-     * @notice Sets how far below the oracle price a `forceBuy` swap can return.
+     * @notice Sets how far below the oracle value of the stable it takes a `forceBuy` caller can pay.
      * @param newSlippageBps New bound in basis points, up to `MAX_SLIPPAGE_BPS`
      * @custom:access Controlled by AccessControlManager
      * @custom:event Emits FallbackSlippageUpdated.

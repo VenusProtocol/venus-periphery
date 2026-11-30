@@ -6,7 +6,7 @@ pragma solidity 0.8.28;
 import { AccessControlledV8 } from "@venusprotocol/governance-contracts/contracts/Governance/AccessControlledV8.sol";
 import { ISmartDCA } from "../../../contracts/SmartDCA/ISmartDCA.sol";
 import { MockERC20 } from "./mocks/MockERC20.sol";
-import { MockPancakeV3Router, MockVToken } from "./mocks/SmartDCAMocks.sol";
+import { MockVToken } from "./mocks/SmartDCAMocks.sol";
 import { SmartDCABase } from "./SmartDCABase.t.sol";
 
 /// @dev Settings changed while a round runs, sweeps and rewards, and who can call what. Alice's plan puts 100 USDT in
@@ -63,24 +63,6 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
         vm.prank(alice);
         dca.cancelPlan(planId, false, alice);
         assertEq(uint8(_plan(planId).status), uint8(ISmartDCA.PlanStatus.Cancelled));
-    }
-
-    /// @dev Removing the fallback route mid round stops `forceBuy`; the keeper can still finish the round
-    function test_setFallbackRoute_removedMidRound() public {
-        MockPancakeV3Router router = new MockPancakeV3Router();
-        router.setRate(1e18 / 100_000);
-        dca.setFallbackRoute(pairId, address(router), abi.encodePacked(address(usdt), uint24(500), address(btcb)));
-        vm.warp(NOV_LOCK + 24 hours);
-        dca.forceBuy(pairId, 50e18);
-        dca.setFallbackRoute(pairId, address(0), "");
-        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.NoFallbackRoute.selector, pairId));
-        dca.forceBuy(pairId, 50e18);
-
-        vm.startPrank(keeper);
-        _swap(pairId, _stableLeft(pairId));
-        dca.settleRound(pairId);
-        vm.stopPrank();
-        assertEq(_pair().lastSettledRound, NOV);
     }
 
     /// @dev A raised minimum per buy applies to top ups of existing plans
@@ -171,7 +153,7 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
 
     // ----- access and pause -----
 
-    function test_acm_gatesAddPairAndTheFallbackSetters() public {
+    function test_acm_gatesAddPairAndTheFallbackSetter() public {
         vm.startPrank(stranger);
         vm.expectRevert(_unauthorized("addPair(address,address,uint8,address,uint8,address)"));
         dca.addPair(
@@ -182,8 +164,6 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
             ISmartDCA.SourceKind.Core,
             address(vBTC)
         );
-        vm.expectRevert(_unauthorized("setFallbackRoute(uint32,address,bytes)"));
-        dca.setFallbackRoute(pairId, address(1), "");
         vm.expectRevert(_unauthorized("setFallbackSlippage(uint16)"));
         dca.setFallbackSlippage(10);
         vm.stopPrank();
@@ -267,7 +247,5 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
         dca.syncPair(0);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.UnknownPair.selector, 9));
         dca.createPlan(9, 100e18, 2, alice);
-        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.UnknownPair.selector, 9));
-        dca.setFallbackRoute(9, address(1), "");
     }
 }

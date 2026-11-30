@@ -11,7 +11,7 @@ import { ISmartDCA } from "../../../contracts/SmartDCA/ISmartDCA.sol";
 import { SmartDCALens } from "../../../contracts/SmartDCA/SmartDCALens.sol";
 import { SmartDCAMath } from "../../../contracts/SmartDCA/SmartDCAMath.sol";
 import { MockERC20 } from "./mocks/MockERC20.sol";
-import { MockHub, MockPancakeV3Router, MockVToken, mockSwapData } from "./mocks/SmartDCAMocks.sol";
+import { MockHub, MockVToken, mockSwapData } from "./mocks/SmartDCAMocks.sol";
 import { SmartDCABase } from "./SmartDCABase.t.sol";
 
 /**
@@ -164,8 +164,8 @@ contract SmartDCAHandler is Test {
         }
     }
 
-    /// @notice One `forceBuy` swap of all or a half or third of what the round has left, as the Guardian; mixes with
-    ///         the keeper's `roundStep` on the same round
+    /// @notice One `forceBuy` fill of all or a half or third of what the round has left, as the Guardian, paying the
+    ///         oracle value rounded up; mixes with the keeper's `roundStep` on the same round
     function forceBuy(uint256 pairSeed, uint256 parts) external {
         uint32 pid = pairIds[pairSeed % 2];
         uint256 start = DCA.nextLockTime(pid) + DCA.FALLBACK_DELAY();
@@ -173,8 +173,13 @@ contract SmartDCAHandler is Test {
             time = start;
             vm.warp(time);
         }
-        uint256 stableIn = _round(pid).stableToSwap / bound(parts, 1, 3);
-        (bool ok, ) = _call(address(this), abi.encodeCall(DCA.forceBuy, (pid, stableIn)));
+        uint256 stableOut = _round(pid).stableToSwap / bound(parts, 1, 3);
+        // Both assets are priced like BTCB at 100,000 USDT
+        uint256 assetIn = stableOut / 100_000 + 1;
+        (, address asset, , , , , , , ) = DCA.pairs(pid);
+        MockERC20(asset).mint(address(this), assetIn);
+        MockERC20(asset).approve(address(DCA), assetIn);
+        (bool ok, ) = _call(address(this), abi.encodeCall(DCA.forceBuy, (pid, stableOut, assetIn)));
         if (ok) ++forceBuys;
     }
 
@@ -279,12 +284,6 @@ contract SmartDCA_InvariantsTest is SmartDCABase {
         // For `setFeeRate` and `forceBuy`
         acm.setAllowAll(address(handler), true);
         targetContract(address(handler));
-
-        // `forceBuy` swaps on a mock V3 router at the same rate as the mock SwapHelper
-        MockPancakeV3Router router = new MockPancakeV3Router();
-        router.setRate(1e18 / 100_000);
-        dca.setFallbackRoute(pairId, address(router), abi.encodePacked(address(usdt), uint24(500), address(btcb)));
-        dca.setFallbackRoute(ethPairId, address(router), abi.encodePacked(address(usdt), uint24(500), address(eth)));
 
         bytes4[] memory actions = new bytes4[](11);
         actions[0] = SmartDCAHandler.createPlan.selector;

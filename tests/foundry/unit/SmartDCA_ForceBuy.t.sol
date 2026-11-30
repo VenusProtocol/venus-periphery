@@ -5,110 +5,133 @@ pragma solidity 0.8.28;
 
 import { AccessControlledV8 } from "@venusprotocol/governance-contracts/contracts/Governance/AccessControlledV8.sol";
 import { ISmartDCA } from "../../../contracts/SmartDCA/ISmartDCA.sol";
-import { MockPancakeV3Router } from "./mocks/SmartDCAMocks.sol";
 import { SmartDCABase } from "./SmartDCABase.t.sol";
 
-/// @dev Alice's plan puts 100 USDT in each round; the router pays exactly the oracle price, 100,000 USDT per BTCB
+/// @dev Alice's plan puts 100 USDT in each round. The oracle prices BTCB at 100,000 USDT, so the round's 100 USDT is
+///      worth 0.001 BTCB, and at the 0.5% bound the caller must pay at least 0.000995 BTCB for it. This test contract
+///      is the caller (the Guardian).
 contract SmartDCA_ForceBuyTest is SmartDCABase {
     /// @dev `forceBuy` opens 24 h after the November round's start
     uint256 internal constant FORCE_BUY_AT = NOV_LOCK + 24 hours;
+    uint256 internal constant ROUND_VALUE = 1e15;
+    uint256 internal constant MIN_IN = 0.995e15;
 
-    MockPancakeV3Router internal router;
     address internal stranger = makeAddr("stranger");
     uint256 internal planId;
 
     function setUp() public override {
         super.setUp();
-        router = new MockPancakeV3Router();
-        router.setRate(1e18 / 100_000);
-        dca.setFallbackRoute(pairId, address(router), abi.encodePacked(address(usdt), uint24(500), address(btcb)));
         planId = _create(alice, 1200e18, 12);
+        btcb.mint(address(this), 1e18);
+        btcb.approve(address(dca), type(uint256).max);
     }
 
-    function test_forceBuy_oneCallRunsTheWholeRound() public {
+    function test_forceBuy_oneCallBuysTheWholeRound() public {
         vm.warp(FORCE_BUY_AT);
-        dca.forceBuy(pairId, 100e18);
+        vm.expectEmit(address(dca));
+        emit ISmartDCA.RoundPartSwapped(pairId, NOV, 100e18, ROUND_VALUE, ROUND_VALUE, MIN_IN);
+        dca.forceBuy(pairId, 100e18, ROUND_VALUE);
 
         assertEq(_pair().lastSettledRound, NOV);
-        assertEq(usdt.allowance(address(dca), address(router)), 0, "approved only the amount");
-        assertApproxEqAbs(_withdrawAll(alice, planId), 1e15, 2e8, "100 USDT at 100,000");
+        assertEq(usdt.balanceOf(address(this)), 100e18, "the caller took the stable");
+        assertEq(btcb.balanceOf(address(this)), 1e18 - ROUND_VALUE, "and paid the asset");
+        assertApproxEqAbs(_withdrawAll(alice, planId), ROUND_VALUE, 2e8, "100 USDT at 100,000");
     }
 
     function test_forceBuy_revertsUntil24HoursAfterTheStart() public {
         vm.warp(NOV_LOCK);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.RoundNotStarted.selector, FORCE_BUY_AT));
-        dca.forceBuy(pairId, 100e18);
+        dca.forceBuy(pairId, 100e18, ROUND_VALUE);
 
         vm.warp(FORCE_BUY_AT - 1);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.RoundNotStarted.selector, FORCE_BUY_AT));
-        dca.forceBuy(pairId, 100e18);
+        dca.forceBuy(pairId, 100e18, ROUND_VALUE);
 
         vm.warp(FORCE_BUY_AT);
-        dca.forceBuy(pairId, 100e18);
+        dca.forceBuy(pairId, 100e18, ROUND_VALUE);
         assertEq(_pair().lastSettledRound, NOV);
     }
 
-    /// @dev Each call sells the amount asked; the round settles on the call that sells the last of it
-    function test_forceBuy_sellsTheAmountAskedAndSettlesOnTheLast() public {
+    /// @dev The round fills over several calls; it settles only once no stable is left
+    function test_forceBuy_partialFillsThenSettles() public {
         vm.warp(FORCE_BUY_AT);
-        dca.forceBuy(pairId, 30e18);
-        dca.forceBuy(pairId, 50e18);
+        dca.forceBuy(pairId, 30e18, 0.3e15);
+        dca.forceBuy(pairId, 50e18, 0.5e15);
         assertEq(_round(NOV).stableToSwap, 20e18);
-        assertEq(_pair().lastSettledRound, NOV - 1, "not settled with stable left");
+        assertEq(_round(NOV).assetBought, 0.8e15);
+        assertEq(_pair().lastSettledRound, NOV - 1, "not settled while stable is left");
 
-        dca.forceBuy(pairId, 20e18);
+        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.ExceedsStableLeft.selector, 20e18 + 1, 20e18));
+        dca.forceBuy(pairId, 20e18 + 1, 1e15);
+
+        dca.forceBuy(pairId, 20e18, 0.2e15);
         assertEq(_pair().lastSettledRound, NOV);
     }
 
-    /// @dev 0, or more than the round has left, reverts on a round with stable left
-    function test_forceBuy_revertsOnMoreThanTheStableLeft() public {
-        vm.warp(FORCE_BUY_AT);
-        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.ExceedsStableLeft.selector, 100e18 + 1, 100e18));
-        dca.forceBuy(pairId, 100e18 + 1);
-        dca.forceBuy(pairId, 60e18);
-        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.ExceedsStableLeft.selector, 60e18, 40e18));
-        dca.forceBuy(pairId, 60e18);
-    }
-
-    /// @dev Floor is the oracle value less 0.5%: 0.4% under passes, 0.6% under reverts
+    /// @dev The floor is the oracle value less 0.5%, rounded up: 1 wei under it reverts, the floor itself fills
     function test_forceBuy_revertsBelowTheOracleFloor() public {
         vm.warp(FORCE_BUY_AT);
-        router.setRate(((1e18 / 100_000) * 994) / 1000);
-        vm.expectPartialRevert(ISmartDCA.SlippageExceeded.selector);
-        dca.forceBuy(pairId, 100e18);
+        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.SlippageExceeded.selector, MIN_IN - 1, MIN_IN));
+        dca.forceBuy(pairId, 100e18, MIN_IN - 1);
 
-        router.setRate(((1e18 / 100_000) * 996) / 1000);
-        dca.forceBuy(pairId, 100e18);
+        dca.forceBuy(pairId, 100e18, MIN_IN);
         assertEq(_pair().lastSettledRound, NOV);
     }
 
-    /// @dev The keeper sold 40 of the round; forceBuy sells the other 60 and settles
+    /// @dev 7.0000000000001 USDT at 100,000 is 70,000,000,000,001 wei of BTCB. 99.5% of that is
+    ///      69,650,000,000,000.995 wei, so the floor rounds up to 69,650,000,000,001 and the round never gets less
+    ///      than the bound.
+    function test_forceBuy_floorRoundsUp() public {
+        vm.warp(FORCE_BUY_AT);
+        uint256 stableOut = 7e18 + 1e5;
+        uint256 floor = 69_650_000_000_001;
+        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.SlippageExceeded.selector, floor - 1, floor));
+        dca.forceBuy(pairId, stableOut, floor - 1);
+        dca.forceBuy(pairId, stableOut, floor);
+    }
+
+    /// @dev The keeper sold part of the round; forceBuy buys the rest
     function test_forceBuy_finishesARoundTheKeeperStarted() public {
         vm.warp(NOV_LOCK);
         vm.startPrank(keeper);
         dca.startRound(pairId);
-        dca.swapRoundPart(pairId, 40e18, ANY_QUOTE, _swapData(pairId));
+        _swap(pairId, 40e18);
         vm.stopPrank();
 
         vm.warp(FORCE_BUY_AT);
-        dca.forceBuy(pairId, 60e18);
+        dca.forceBuy(pairId, 60e18, 0.6e15);
         assertEq(_pair().lastSettledRound, NOV);
+        assertEq(_round(NOV).assetBought, ROUND_VALUE);
     }
 
-    function test_forceBuy_zeroOnlySettlesARoundWithNoStableLeft() public {
+    /// @dev The keeper sold everything but did not settle; `stableOut = 0` only settles
+    function test_forceBuy_zeroOnlySettles() public {
         vm.warp(NOV_LOCK);
         vm.startPrank(keeper);
         dca.startRound(pairId);
-        dca.swapRoundPart(pairId, 100e18, ANY_QUOTE, _swapData(pairId));
+        _swap(pairId, 100e18);
         vm.stopPrank();
 
         vm.warp(FORCE_BUY_AT);
-        router.setRate(0); // a swap here would miss the floor and revert
-        dca.forceBuy(pairId, 0);
+        dca.forceBuy(pairId, 0, 0);
         assertEq(_pair().lastSettledRound, NOV);
+        assertEq(btcb.balanceOf(address(this)), 1e18, "paid nothing");
     }
 
-    function test_forceBuy_revertsWithoutARouteOrPermission() public {
+    /// @dev A token that keeps a transfer fee delivers less than `assetIn`, and what arrived is what counts
+    function test_forceBuy_countsTheAssetThatArrived() public {
+        vm.warp(FORCE_BUY_AT);
+        // A transfer that reports success but moves nothing: 0 arrived, so the call reverts
+        vm.mockCall(
+            address(btcb),
+            abi.encodeWithSelector(btcb.transferFrom.selector, address(this), address(dca), MIN_IN),
+            abi.encode(true)
+        );
+        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.SlippageExceeded.selector, 0, MIN_IN));
+        dca.forceBuy(pairId, 100e18, MIN_IN);
+    }
+
+    function test_forceBuy_revertsWithoutPermission() public {
         vm.warp(FORCE_BUY_AT);
         vm.prank(stranger);
         vm.expectRevert(
@@ -116,21 +139,17 @@ contract SmartDCA_ForceBuyTest is SmartDCABase {
                 AccessControlledV8.Unauthorized.selector,
                 stranger,
                 address(dca),
-                "forceBuy(uint32,uint256)"
+                "forceBuy(uint32,uint256,uint256)"
             )
         );
-        dca.forceBuy(pairId, 100e18);
-
-        dca.setFallbackRoute(pairId, address(0), "");
-        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.NoFallbackRoute.selector, pairId));
-        dca.forceBuy(pairId, 100e18);
+        dca.forceBuy(pairId, 100e18, ROUND_VALUE);
     }
 
     function test_forceBuy_revertsWhilePaused() public {
         vm.warp(FORCE_BUY_AT);
         dca.pause();
         vm.expectRevert("Pausable: paused");
-        dca.forceBuy(pairId, 100e18);
+        dca.forceBuy(pairId, 100e18, ROUND_VALUE);
     }
 
     function test_setFallbackSlippage() public {
@@ -154,37 +173,5 @@ contract SmartDCA_ForceBuyTest is SmartDCABase {
             )
         );
         dca.setFallbackSlippage(1);
-    }
-
-    function test_setFallbackRoute() public {
-        bytes memory path = abi.encodePacked(address(usdt), uint24(100), address(btcb));
-        vm.expectEmit(address(dca));
-        emit ISmartDCA.FallbackRouteUpdated(pairId, address(router), path);
-        dca.setFallbackRoute(pairId, address(router), path);
-        (address storedRouter, bytes memory storedPath) = dca.fallbackRoutes(pairId);
-        assertEq(storedRouter, address(router));
-        assertEq(storedPath, path);
-
-        vm.expectPartialRevert(ISmartDCA.UnknownPair.selector);
-        dca.setFallbackRoute(99, address(router), path);
-
-        vm.prank(stranger);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                AccessControlledV8.Unauthorized.selector,
-                stranger,
-                address(dca),
-                "setFallbackRoute(uint32,address,bytes)"
-            )
-        );
-        dca.setFallbackRoute(pairId, address(router), path);
-    }
-
-    /// @dev A router that fills only part of the amount reverts, so no stable is left behind unowed
-    function test_forceBuy_revertsOnAPartialFill() public {
-        router.setFillBps(9_960); // 99.6% would clear the 0.5% floor
-        vm.warp(FORCE_BUY_AT);
-        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.PartNotFullySwapped.selector, 100e18, 99.6e18));
-        dca.forceBuy(pairId, 100e18);
     }
 }

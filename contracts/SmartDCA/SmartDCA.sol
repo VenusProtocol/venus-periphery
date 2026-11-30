@@ -100,7 +100,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     /// @notice Highest fee rate governance can set, in basis points; 20% at launch
     uint16 public maxFeeRateBps;
 
-    /// @notice Most a `forceBuy` swap can return below the oracle price, in basis points
+    /// @notice Most a `forceBuy` caller can pay below the oracle value of the stable it takes, in basis points
     uint16 public fallbackSlippageBps;
 
     /// @notice Month of round 0, counted as `year * 12 + (month - 1)`; set once at deploy
@@ -137,14 +137,11 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     /// @dev Plan ids each owner holds
     mapping(address owner => uint256[] planIds) private _planIdsByOwner;
 
-    /// @notice PancakeSwap V3 route of each pair, used only by `forceBuy`
-    mapping(uint32 pairId => FallbackRoute) public fallbackRoutes;
-
     /// @notice Routers a keeper swap may call or approve
     mapping(address router => bool) public allowedRouters;
 
-    /// @dev Storage gap for future upgrades; with the 13 slots above, SmartDCA's own state takes 50 slots
-    uint256[37] private __gap;
+    /// @dev Storage gap for future upgrades; with the 12 slots above, SmartDCA's own state takes 50 slots
+    uint256[38] private __gap;
 
     /**
      * @notice Sets the external contracts and disables initializers on the implementation
@@ -166,7 +163,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
 
     /**
      * @notice Initializes the proxy with the launch parameters
-     * @dev Fee rate 0 with a cap of 20%, slippage bound 0.1%, 2 to 60 buys per plan, a 0.5% slippage bound for
+     * @dev Fee rate 0 with a cap of 20%, slippage bound 0.1%, 2 to 60 buys per plan, a 0.5% price bound for
      *      `forceBuy`, and a keeper swap's `minOut` at most 1% below the oracle value
      * @param accessControlManager_ AccessControlManager
      * @param reserve_ Receives fees and rewards
@@ -420,10 +417,9 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     }
 
     /// @inheritdoc ISmartDCA
-    function forceBuy(uint32 pairId, uint256 stableIn) external nonReentrant whenNotPaused {
-        _checkAccessAllowed("forceBuy(uint32,uint256)");
+    function forceBuy(uint32 pairId, uint256 stableOut, uint256 assetIn) external nonReentrant whenNotPaused {
+        _checkAccessAllowed("forceBuy(uint32,uint256,uint256)");
         Pair storage pair = _pair(pairId);
-        if (fallbackRoutes[pairId].router == address(0)) revert NoFallbackRoute(pairId);
         uint256 forceBuyFrom = roundStart(pair.lastSettledRound + 1) + FALLBACK_DELAY;
         if (block.timestamp < forceBuyFrom) revert RoundNotStarted(forceBuyFrom);
 
@@ -431,16 +427,16 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         uint32 round = pair.lastSettledRound + 1;
         Round storage r = _startedRound(pairId, round);
         // 0 only settles, for a round whose stable the keeper sold but did not settle
-        if (stableIn != 0) {
-            _checkStableLeft(r, stableIn);
-            (uint256 assetOut, uint256 quotedOut, uint256 minOut) = SmartDCAAdminLib.fallbackSwap(
-                fallbackRoutes[pairId],
+        if (stableOut != 0) {
+            _checkStableLeft(r, stableOut);
+            (uint256 assetOut, uint256 quotedOut, uint256 minOut) = SmartDCAAdminLib.forceBuyFill(
                 pair,
                 ORACLE,
-                stableIn,
+                stableOut,
+                assetIn,
                 fallbackSlippageBps
             );
-            _recordPart(pairId, round, r, stableIn, assetOut, quotedOut, minOut);
+            _recordPart(pairId, round, r, stableOut, assetOut, quotedOut, minOut);
         }
         if (r.stableToSwap == 0) _settleRound(pairId, pair);
     }
@@ -604,13 +600,6 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         uint256 amount = balance > owed ? balance - owed : 0;
         if (amount != 0) IERC20(token).safeTransfer(to, amount);
         emit TokenSwept(token, to, amount);
-    }
-
-    /// @inheritdoc ISmartDCA
-    function setFallbackRoute(uint32 pairId, address router, bytes calldata path) external {
-        _checkAccessAllowed("setFallbackRoute(uint32,address,bytes)");
-        _pair(pairId);
-        SmartDCAAdminLib.setFallbackRoute(fallbackRoutes[pairId], pairId, router, path);
     }
 
     /// @inheritdoc ISmartDCA

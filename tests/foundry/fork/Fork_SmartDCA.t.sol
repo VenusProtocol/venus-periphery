@@ -137,15 +137,14 @@ contract Fork_SmartDCATest is Test {
 
     /// @dev The Normal Timelock holds the ACM admin role, so it grants this test the setters it calls
     function _grantAdminCalls() internal {
-        string[10] memory sigs = [
+        string[9] memory sigs = [
             "setYieldSource(uint32,uint8,uint8,address)",
             "setMinAmountPerBuy(address,uint256)",
             "addPair(address,address,uint8,address,uint8,address)",
             "setKeeper(address,bool)",
             "setFeeRate(uint16)",
             "sweepToken(address,address)",
-            "setFallbackRoute(uint32,address,bytes)",
-            "forceBuy(uint32,uint256)",
+            "forceBuy(uint32,uint256,uint256)",
             "setAllowedRouter(address,bool)",
             "setMaxOracleDeviation(uint16)"
         ];
@@ -203,40 +202,46 @@ contract Fork_SmartDCATest is Test {
 
     // ---------------------------------------------------------------- forceBuy
 
-    /// @dev Backend down (SwapHelper's signer replaced): the Guardian runs the round in 2 swaps on the fixed
-    ///      USDT/BTCB 0.05% route, and each swap clears the live oracle price less 0.5%
-    function test_forceBuy_buysBtcbOnTheFixedRouteWithoutTheBackend() public onlyFork {
+    /// @dev Backend down (SwapHelper's signer replaced): the Guardian buys the round's USDT with BTCB it holds, in 2
+    ///      fills, each at least the live oracle value less 0.5%
+    function test_forceBuy_guardianPaysBtcbWithoutTheBackend() public onlyFork {
         uint256 planId = _create(alice, pairId, DEPOSIT, 2);
         vm.prank(SwapHelper(SWAP_HELPER).owner());
         SwapHelper(SWAP_HELPER).setBackendSigner(makeAddr("backend down"));
-        dca.setFallbackRoute(pairId, PCS_V3_ROUTER, routeOf[pairId]);
         uint32 settledBefore = _lastSettled(pairId);
-        // Warping to the lock leaves the oracle's feeds stale on a fork, so its prices are kept at the fork block's.
-        // Nothing trades in between, so the pool still sits at those prices.
+        // Warping to the lock leaves the oracle's feeds stale on a fork, so its prices are kept at the fork block's
         uint256 usdtPrice = IOraclePrice(ORACLE).getPrice(USDT);
         uint256 btcbPrice = IOraclePrice(ORACLE).getPrice(BTCB);
         _toLock(pairId);
         vm.warp(block.timestamp + dca.FALLBACK_DELAY());
         vm.mockCall(ORACLE, abi.encodeCall(IOraclePrice.getPrice, (USDT)), abi.encode(usdtPrice));
         vm.mockCall(ORACLE, abi.encodeCall(IOraclePrice.getPrice, (BTCB)), abi.encode(btcbPrice));
+        deal(BTCB, address(this), 1e18);
+        IERC20(BTCB).approve(address(dca), type(uint256).max);
 
-        // 0 starts the round and swaps nothing
-        dca.forceBuy(pairId, 0);
+        // 0 starts the round and fills nothing
+        dca.forceBuy(pairId, 0, 0);
         (, , uint256 stableNet, , , , , , , , ) = dca.rounds(pairId, settledBefore + 1);
         uint256 half = stableNet / 2;
-        dca.forceBuy(pairId, half);
-        assertEq(_lastSettled(pairId), settledBefore, "not settled after swap 1");
-        dca.forceBuy(pairId, stableNet - half);
-        assertEq(_lastSettled(pairId), settledBefore + 1, "settled after swap 2");
+        uint256 paid = _forceBuyAtOracle(half, usdtPrice, btcbPrice);
+        assertEq(_lastSettled(pairId), settledBefore, "not settled after fill 1");
+        paid += _forceBuyAtOracle(stableNet - half, usdtPrice, btcbPrice);
+        assertEq(_lastSettled(pairId), settledBefore + 1, "settled after fill 2");
 
         (, , , , uint256 assetBought, , , , , , ) = dca.rounds(pairId, settledBefore + 1);
-        uint256 oracleValue = (stableNet * usdtPrice) / btcbPrice;
-        assertGe(assetBought, (oracleValue * 9_950) / 10_000, "at least the oracle floor");
-        assertEq(IERC20(USDT).allowance(address(dca), PCS_V3_ROUTER), 0, "approved only each swap");
+        assertEq(assetBought, paid, "the BTCB paid in");
+        assertEq(IERC20(USDT).balanceOf(address(this)), stableNet, "the Guardian took the round's USDT");
 
         vm.prank(alice);
         dca.withdrawBought(planId, type(uint256).max, false, alice);
         assertApproxEqRel(IERC20(BTCB).balanceOf(alice), assetBought, 1e12, "BTCB out");
+    }
+
+    /// @dev Pays the oracle value of `stableOut`, rounded up, for it
+    function _forceBuyAtOracle(uint256 stableOut, uint256 usdtPrice, uint256 btcbPrice) internal returns (uint256) {
+        uint256 assetIn = (stableOut * usdtPrice) / btcbPrice + 1;
+        dca.forceBuy(pairId, stableOut, assetIn);
+        return assetIn;
     }
 
     // ---------------------------------------------------------------- rounds

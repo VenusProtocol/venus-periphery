@@ -9,7 +9,6 @@ import { ResilientOracleInterface } from "@venusprotocol/oracle/contracts/interf
 import { IHub } from "../CollateralGateway/IHub.sol";
 import { IComptroller } from "../Interfaces/IComptroller.sol";
 import { IHubRegistry } from "../Interfaces/IHubLiquidity.sol";
-import { IPancakeV3SwapRouter } from "../Interfaces/IPancakeV3SwapRouter.sol";
 import { IVToken } from "../Interfaces/IVToken.sol";
 import { SwapHelper } from "../SwapHelper/SwapHelper.sol";
 import { SmartDCAMath } from "./SmartDCAMath.sol";
@@ -91,67 +90,37 @@ library SmartDCAAdminLib {
     }
 
     /**
-     * @notice Sets a pair's `forceBuy` route
-     * @param route The pair's route record
-     * @param pairId The pair
-     * @param router PancakeSwap V3 SwapRouter, zero to remove the route
-     * @param path Packed pool path from the stable to the asset
-     */
-    function setFallbackRoute(
-        ISmartDCA.FallbackRoute storage route,
-        uint32 pairId,
-        address router,
-        bytes calldata path
-    ) external {
-        route.router = router;
-        route.path = path;
-        emit ISmartDCA.FallbackRouteUpdated(pairId, router, path);
-    }
-
-    /**
-     * @notice Swaps `stableIn` of the pair's stable for its asset on the pair's route, for `forceBuy`
-     * @dev Approves only `stableIn`. Reverts if the router took less than `stableIn`, or if the asset that arrived,
-     *      counted as a balance change, is below `minOut`. The router is the PancakeSwap V3 SwapRouter (`exactInput`
-     *      with a deadline). It stops without reverting when the pool runs out of liquidity, so a part filled 99.6%
-     *      would clear a 0.5% floor; the stable spent check makes it revert.
-     * @param route The pair's route
+     * @notice Takes `assetIn` of the pair's asset from the caller and sends it `stableOut` of the stable, for
+     *         `forceBuy`
+     * @dev The asset is counted as a balance change, so a token that charges a transfer fee counts against the
+     *      caller. Reverts with `SlippageExceeded` if it is below the oracle value of `stableOut` less `slippageBps`,
+     *      rounded up so the round never gets less than the bound.
      * @param pair The pair
      * @param oracle Oracle for both tokens' prices
-     * @param stableIn Stable amount to sell
-     * @param slippageBps Most the swap can return below the oracle value, in basis points
+     * @param stableOut Stable amount the caller takes
+     * @param assetIn Asset amount the caller pays
+     * @param slippageBps Most the caller can pay below the oracle value of `stableOut`, in basis points
      * @return assetOut Asset amount received
-     * @return quotedOut Oracle value of `stableIn` in the asset
-     * @return minOut `quotedOut` less `slippageBps`
+     * @return quotedOut Oracle value of `stableOut` in the asset
+     * @return minOut `quotedOut` less `slippageBps`, rounded up
      */
-    function fallbackSwap(
-        ISmartDCA.FallbackRoute storage route,
+    function forceBuyFill(
         ISmartDCA.Pair storage pair,
         ResilientOracleInterface oracle,
-        uint256 stableIn,
+        uint256 stableOut,
+        uint256 assetIn,
         uint256 slippageBps
     ) external returns (uint256 assetOut, uint256 quotedOut, uint256 minOut) {
-        address stable = pair.stable;
-        address asset = pair.asset;
-        quotedOut = _oracleValue(oracle, stable, asset, stableIn);
-        minOut = Math.mulDiv(quotedOut, SmartDCAMath.BPS - slippageBps, SmartDCAMath.BPS);
+        IERC20 asset = IERC20(pair.asset);
+        quotedOut = _oracleValue(oracle, pair.stable, address(asset), stableOut);
+        minOut = Math.mulDiv(quotedOut, SmartDCAMath.BPS - slippageBps, SmartDCAMath.BPS, Math.Rounding.Up);
 
-        uint256 stableBefore = IERC20(stable).balanceOf(address(this));
-        uint256 assetBefore = IERC20(asset).balanceOf(address(this));
-        IERC20(stable).forceApprove(route.router, stableIn);
-        IPancakeV3SwapRouter(route.router).exactInput(
-            IPancakeV3SwapRouter.ExactInputParams({
-                path: route.path,
-                recipient: address(this),
-                deadline: block.timestamp,
-                amountIn: stableIn,
-                amountOutMinimum: minOut
-            })
-        );
-        uint256 stableAfter = IERC20(stable).balanceOf(address(this));
-        uint256 stableSpent = stableBefore > stableAfter ? stableBefore - stableAfter : 0;
-        if (stableSpent < stableIn) revert ISmartDCA.PartNotFullySwapped(stableIn, stableSpent);
-        assetOut = IERC20(asset).balanceOf(address(this)) - assetBefore;
+        uint256 assetBefore = asset.balanceOf(address(this));
+        asset.safeTransferFrom(msg.sender, address(this), assetIn);
+        assetOut = asset.balanceOf(address(this)) - assetBefore;
         if (assetOut < minOut) revert ISmartDCA.SlippageExceeded(assetOut, minOut);
+
+        IERC20(pair.stable).safeTransfer(msg.sender, stableOut);
     }
 
     /**
