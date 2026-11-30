@@ -8,12 +8,7 @@ import { SmartDCAMath } from "../../../contracts/SmartDCA/SmartDCAMath.sol";
 /// @notice SmartDCA with one-field getters for the Certora specs. Sides and statuses are passed and returned as
 ///         uint8 (Stable 0, Asset 1; None 0, Active 1, Cancelled 2, Claimed 3).
 contract SmartDCAHarness is SmartDCA {
-    constructor(
-        address comptroller,
-        address hubRegistry,
-        address oracle,
-        address swapHelper
-    ) SmartDCA(comptroller, hubRegistry, oracle, swapHelper) {}
+    constructor(address comptroller, address hubRegistry, address oracle) SmartDCA(comptroller, hubRegistry, oracle) {}
 
     // Calls that change state, only for the units rules; the other rules filter them out
 
@@ -71,6 +66,10 @@ contract SmartDCAHarness is SmartDCA {
         return pairs[pairId].enabled;
     }
 
+    function pairPaused(uint32 pairId) external view returns (bool) {
+        return pairs[pairId].paused;
+    }
+
     function pairUnitIndex(uint32 pairId) external view returns (uint256) {
         return pairs[pairId].assetPerUnitIndex;
     }
@@ -80,10 +79,6 @@ contract SmartDCAHarness is SmartDCA {
     }
 
     // Rounds
-
-    function roundPartsTotal(uint32 pairId, uint32 round) external view returns (uint8) {
-        return rounds[pairId][round].partsTotal;
-    }
 
     function roundStableRedeemed(uint32 pairId, uint32 round) external view returns (uint256) {
         return rounds[pairId][round].stableRedeemed;
@@ -107,10 +102,6 @@ contract SmartDCAHarness is SmartDCA {
 
     function roundPrincipalEnding(uint32 pairId, uint32 round) external view returns (uint256) {
         return rounds[pairId][round].principalEnding;
-    }
-
-    function roundPartsDone(uint32 pairId, uint32 round) external view returns (uint8) {
-        return rounds[pairId][round].partsDone;
     }
 
     function roundStableToSwap(uint32 pairId, uint32 round) external view returns (uint256) {

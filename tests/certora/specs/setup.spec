@@ -7,12 +7,10 @@
  * - A Liquidity Hub mints `assets * 1e24 / rate` shares and pays `shares * rate / 1e24` on redeem.
  * - A Core vToken mints `amount * 1e18 / rate` vTokens and pays `vTokens * rate / 1e18` on redeem.
  *   `rate` is any positive number per source, fixed within one call.
- * - The forceBuy router takes the stable it is given (spending SmartDCA's approval) and returns any amount of
- *   asset.
+ * - A forceBuy caller pays the asset through transferFrom, which may deliver less than asked, and is sent the stable.
  * - Keeper swaps reach `SwapHelperMock`: it sends any two token amounts it holds to anyone and may call back into
  *   SmartDCA once. It cannot write SmartDCA's storage, which a real SwapHelper cannot either.
- * - Approvals live in the ghost `allowanceG[token][owner][spender]`. A Hub, vToken or router spends exactly what it
- *   pulls.
+ * - Approvals live in the ghost `allowanceG[token][owner][spender]`. A Hub or vToken spends exactly what it pulls.
  * - The oracle returns a fixed price per token from the ghost `priceOf`. AccessControlManager and Comptroller
  *   return any value.
  * - Any other call the Prover cannot resolve changes nothing (all money functions are `nonReentrant`).
@@ -36,15 +34,14 @@ methods {
     function lastSettled(uint32) external returns (uint32) envfree;
     function roundStableUnits(uint32) external returns (uint256) envfree;
     function pairEnabled(uint32) external returns (bool) envfree;
+    function pairPaused(uint32) external returns (bool) envfree;
     function pairUnitIndex(uint32) external returns (uint256) envfree;
     function pairPrincipalIndex(uint32) external returns (uint256) envfree;
-    function roundPartsDone(uint32, uint32) external returns (uint8) envfree;
     function roundStableToSwap(uint32, uint32) external returns (uint256) envfree;
     function roundAssetBought(uint32, uint32) external returns (uint256) envfree;
     function roundUnitIndexAfter(uint32, uint32) external returns (uint256) envfree;
     function roundPrincipalIndexAfter(uint32, uint32) external returns (uint256) envfree;
     function roundPrincipal(uint32) external returns (uint256) envfree;
-    function roundPartsTotal(uint32, uint32) external returns (uint8) envfree;
     function roundStableRedeemed(uint32, uint32) external returns (uint256) envfree;
     function roundStableNet(uint32, uint32) external returns (uint256) envfree;
     function roundUnitsJoining(uint32, uint32) external returns (uint256) envfree;
@@ -77,10 +74,9 @@ methods {
     function allowedRouters(address) external returns (bool) envfree;
     function maxSlippageBps() external returns (uint16) envfree;
     function maxOracleDeviationBps() external returns (uint16) envfree;
-    function fallbackSlippageBps() external returns (uint16) envfree;
-    function maxParts() external returns (uint8) envfree;
+    function forceBuyMaxDeviationBps() external returns (uint16) envfree;
     function paused() external returns (bool) envfree;
-    function SWAP_HELPER() external returns (address) envfree;
+    function swapHelper() external returns (address) envfree;
     function FALLBACK_DELAY() external returns (uint256) envfree;
 
     // SwapHelper stand-in
@@ -111,9 +107,6 @@ methods {
     function _.redeem(uint256 vTokens) external => vTokenRedeemCVL(calledContract, executingContract, vTokens) expect uint256;
     function _.exchangeRateCurrent() external => rateOfCVL(calledContract) expect uint256;
 
-    // forceBuy router
-    function _.exactInput(IPancakeV3SwapRouter.ExactInputParams params) external => exactInputCVL(calledContract, executingContract, params) expect uint256;
-
     // Oracle, AccessControlManager, Comptroller
     function _.getPrice(address token) external => priceOfCVL(token) expect uint256;
     function _.isAllowedToCall(address, string) external => NONDET;
@@ -138,10 +131,9 @@ methods {
         SmartDCAHarness.withdrawBought(uint256, uint256, bool, address),
         SmartDCAHarness.cancelPlan(uint256, bool, address),
         SmartDCAHarness.claimPlan(uint256, bool, address),
-        SmartDCAHarness.startRound(uint32, uint8),
-        SmartDCAHarness.resplitRound(uint32, uint8),
+        SmartDCAHarness.startRound(uint32),
         SmartDCAHarness.settleRound(uint32),
-        SmartDCAHarness.forceBuy(uint32, uint8),
+        SmartDCAHarness.forceBuy(uint32, uint256, uint256),
         SmartDCAHarness.syncPair(uint32),
         SmartDCAHarness.claimRewards(address[]),
         SmartDCAHarness.sweepToken(address, address)
@@ -189,7 +181,7 @@ function approveCVL(address token, address owner, address spender, uint256 amoun
     return true;
 }
 
-/// A Hub, vToken or router pulling `amount` of `token` from `owner` uses up that much of the approval
+/// A Hub or vToken pulling `amount` of `token` from `owner` uses up that much of the approval
 function spendAllowanceCVL(address token, address owner, address spender, uint256 amount) {
     // A real token reverts when more is pulled than approved, so those paths are dropped. A missed approve call
     // would leave a deposit path with no reachable state, which the vacuity check reports.
@@ -259,20 +251,6 @@ function vTokenRedeemCVL(address vToken, address caller, uint256 vTokens) return
     return 0;
 }
 
-/* ---------- forceBuy router ---------- */
-
-/// Tokens the router swaps between; rules set them to the pair's stable and asset
-persistent ghost address swapIn;
-persistent ghost address swapOut;
-
-function exactInputCVL(address router, address caller, IPancakeV3SwapRouter.ExactInputParams params) returns uint256 {
-    uint256 out;
-    spendAllowanceCVL(swapIn, caller, router, params.amountIn);
-    moveCVL(swapIn, caller, router, params.amountIn, params.amountIn);
-    bal[swapOut][params.recipient] = require_uint256(bal[swapOut][params.recipient] + out);
-    return out;
-}
-
 /* ---------- Math ---------- */
 
 function mulDivDownCVL(uint256 x, uint256 y, uint256 d) returns uint256 {
@@ -302,7 +280,7 @@ definition isExcluded(method f) returns bool =
     f.selector == sig:burnUnitsH(uint32, uint8, uint256).selector ||
     f.selector == 0xfe332899 || // setYieldSource(uint32,uint8,uint8,address)
     f.selector == 0x907fdd7d || // addPair(address,address,uint8,address,uint8,address)
-    f.selector == 0x485cc955;   // initialize(address,address)
+    f.selector == 0xc0c53b8b;   // initialize(address,address,address)
 
 /// A pair whose tokens and sources are distinct, whose sources hold the pair's own tokens, and whose rates are set
 function requirePairSane(uint32 p) {
@@ -382,7 +360,6 @@ function requirePlansSane() {
 
 /// A round's record stays empty until `startRound` writes it
 function requireRoundEmpty(uint32 p, uint32 r) {
-    require roundPartsTotal(p, r) == 0 && roundPartsDone(p, r) == 0;
     require roundStableToSwap(p, r) == 0 && roundAssetBought(p, r) == 0;
     require roundStableRedeemed(p, r) == 0 && roundStableNet(p, r) == 0;
 }
@@ -392,7 +369,7 @@ function requireRoundEmpty(uint32 p, uint32 r) {
 function requireLaterRoundsUnstarted(uint32 p) {
     require lastSettled(p) < max_uint32 - 5;
     uint32 next = require_uint32(lastSettled(p) + 1);
-    if (roundPartsTotal(p, next) == 0) {
+    if (roundStableRedeemed(p, next) == 0) {
         requireRoundEmpty(p, next);
     }
     requireRoundEmpty(p, require_uint32(next + 1));
@@ -405,13 +382,10 @@ function requireLaterRoundsUnstarted(uint32 p) {
 /// plans are as `createPlan` leaves them, and no round past a pair's next one has started or holds anything.
 function requireSaneSetup() {
     require pairCount() >= 1 && pairCount() <= 2;
-    require SWAP_HELPER() == swapHelperMock && swapHelperMock != currentContract;
+    require swapHelper() == swapHelperMock && swapHelperMock != currentContract;
     // The fee cap is at most 100% and the fee rate at most the cap (`setMaxFeeRate`, `setFeeRate`)
     require maxFeeRateBps() <= 10000 && feeRateBps() <= maxFeeRateBps();
     requirePlansSane();
-    // The fallback route, set by governance, swaps one pair's stable for that pair's asset
-    require (swapIn == pairStable(1) && swapOut == pairAsset(1)) ||
-        (pairCount() == 2 && swapIn == pairStable(2) && swapOut == pairAsset(2));
     requirePairSane(1);
     requireLaterRoundsUnstarted(1);
     if (pairCount() == 2) {
@@ -436,7 +410,7 @@ function unitsHeldByPlan(uint256 x) returns mathint {
     require lastSettled(p) < max_uint32;
     uint32 next = require_uint32(lastSettled(p) + 1);
     mathint first = planFirstRound(x);
-    bool inStartedRound = roundPartsTotal(p, next) != 0 && first <= to_mathint(next) && next < first + planBuys(x);
+    bool inStartedRound = roundStableRedeemed(p, next) != 0 && first <= to_mathint(next) && next < first + planBuys(x);
     mathint running = inStartedRound ? to_mathint(planUnitsPerBuy(x)) : 0;
     return planScheduleUnits(x) - planUnitsPerBuy(x) * buysSettledOf(x) - running;
 }
@@ -458,11 +432,6 @@ function principalInNextRound(uint256 x) returns mathint {
     return inNextRound(x) ? to_mathint(planPrincipalPerBuy(x)) : 0;
 }
 
-/// The forceBuy router swaps this pair's stable for its asset
-function requireSwapsFor(uint32 p) {
-    require swapIn == pairStable(p) && swapOut == pairAsset(p);
-}
-
 /// Money functions a swap's call back may try
 definition isMoneySelector(uint32 s) returns bool =
     s == sig:createPlan(uint32, uint256, uint8, address).selector ||
@@ -470,10 +439,9 @@ definition isMoneySelector(uint32 s) returns bool =
     s == sig:withdrawBought(uint256, uint256, bool, address).selector ||
     s == sig:cancelPlan(uint256, bool, address).selector ||
     s == sig:claimPlan(uint256, bool, address).selector ||
-    s == sig:startRound(uint32, uint8).selector ||
-    s == sig:resplitRound(uint32, uint8).selector ||
+    s == sig:startRound(uint32).selector ||
     s == sig:settleRound(uint32).selector ||
-    s == sig:forceBuy(uint32, uint8).selector ||
+    s == sig:forceBuy(uint32, uint256, uint256).selector ||
     s == sig:syncPair(uint32).selector ||
     s == sig:claimRewards(address[]).selector ||
     s == sig:sweepToken(address, address).selector;

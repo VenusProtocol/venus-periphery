@@ -2,7 +2,7 @@ import "setup.spec";
 
 /*
  * Rounds: from lock until settle, the round's totals do not change; rounds move forward one at a time; a round's
- * parts add up to its net stable.
+ * swaps add up to its net stable.
  */
 
 /// From the lock time of a pair's next round until that round settles, no call changes the round's total units or
@@ -30,7 +30,7 @@ rule startedRoundRecordFrozen(env e, method f, calldataarg args, uint32 p) filte
     uint32 settledBefore = lastSettled(p);
     require settledBefore < max_uint32;
     uint32 round = require_uint32(settledBefore + 1);
-    require roundPartsTotal(p, round) != 0;
+    require roundStableRedeemed(p, round) != 0;
     mathint redeemedBefore = roundStableRedeemed(p, round);
     mathint netBefore = roundStableNet(p, round);
 
@@ -79,8 +79,6 @@ rule closedRoundNeverWritten(env e, method f, calldataarg args, uint32 p, uint32
     requireSaneSetup();
     requireKnownPair(p);
     require r <= lastSettled(p);
-    uint8 partsTotalBefore = roundPartsTotal(p, r);
-    uint8 partsDoneBefore = roundPartsDone(p, r);
     uint256 redeemedBefore = roundStableRedeemed(p, r);
     uint256 netBefore = roundStableNet(p, r);
     uint256 toSwapBefore = roundStableToSwap(p, r);
@@ -92,8 +90,6 @@ rule closedRoundNeverWritten(env e, method f, calldataarg args, uint32 p, uint32
 
     f(e, args);
 
-    assert roundPartsTotal(p, r) == partsTotalBefore;
-    assert roundPartsDone(p, r) == partsDoneBefore;
     assert roundStableRedeemed(p, r) == redeemedBefore;
     assert roundStableNet(p, r) == netBefore;
     assert roundStableToSwap(p, r) == toSwapBefore;
@@ -105,50 +101,46 @@ rule closedRoundNeverWritten(env e, method f, calldataarg args, uint32 p, uint32
 }
 
 /// `startRound` on a round that already started reverts
-rule startRoundRunsOncePerRound(env e, uint32 p, uint8 parts) {
+rule startRoundRunsOncePerRound(env e, uint32 p) {
     requireSaneSetup();
     requireKnownPair(p);
     require lastSettled(p) < max_uint32;
     uint32 next = require_uint32(lastSettled(p) + 1);
-    require roundPartsTotal(p, next) != 0;
+    require roundStableRedeemed(p, next) != 0;
     // The round has plans, so no empty round settles first
     require roundStableUnits(p) != 0;
 
-    startRound@withrevert(e, p, parts);
+    startRound@withrevert(e, p);
 
     assert lastReverted;
 }
 
-/// In a started round, parts done never pass the split, the stable left to swap never grows or passes the net,
-/// and once every part is done none is left. So the parts sold add up to the net stable.
-rule roundPartsAddUpToTheNet(env e, method f, calldataarg args, uint32 p) filtered { f -> !isExcluded(f) } {
+/// In a started round, the stable left to swap never grows or passes the net. With `settleNeedsNoStableLeft`, the
+/// swaps of a settled round add up to its net stable.
+rule stableLeftOnlyFalls(env e, method f, calldataarg args, uint32 p) filtered { f -> !isExcluded(f) } {
     requireSaneSetup();
     requireKnownPair(p);
     uint32 settledBefore = lastSettled(p);
     require settledBefore < max_uint32;
     uint32 next = require_uint32(settledBefore + 1);
-    require roundPartsTotal(p, next) != 0;
-    require roundPartsDone(p, next) <= roundPartsTotal(p, next);
+    require roundStableRedeemed(p, next) != 0;
     require roundStableToSwap(p, next) <= roundStableNet(p, next);
-    require roundPartsDone(p, next) == roundPartsTotal(p, next) => roundStableToSwap(p, next) == 0;
     uint256 toSwapBefore = roundStableToSwap(p, next);
 
     f(e, args);
 
     require lastSettled(p) == settledBefore;
-    assert roundPartsDone(p, next) <= roundPartsTotal(p, next);
     assert roundStableToSwap(p, next) <= toSwapBefore;
     assert roundStableToSwap(p, next) <= roundStableNet(p, next);
-    assert roundPartsDone(p, next) == roundPartsTotal(p, next) => roundStableToSwap(p, next) == 0;
 }
 
-/// A round settles only once every part is done
-rule settleNeedsEveryPart(env e, uint32 p) {
+/// A round with stable left to swap cannot settle
+rule settleNeedsNoStableLeft(env e, uint32 p) {
     requireSaneSetup();
     requireKnownPair(p);
     require lastSettled(p) < max_uint32;
     uint32 next = require_uint32(lastSettled(p) + 1);
-    require roundPartsDone(p, next) != roundPartsTotal(p, next);
+    require roundStableToSwap(p, next) != 0;
 
     settleRound@withrevert(e, p);
 

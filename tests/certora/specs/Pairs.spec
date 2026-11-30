@@ -13,7 +13,7 @@ rule callOnOnePairLeavesTheOtherAlone(
     uint32 q,
     uint256 x,
     uint256 y,
-    uint8 parts,
+    uint256 assetIn,
     uint256 quotedOut,
     bytes swapData,
     uint256 amount,
@@ -43,8 +43,7 @@ rule callOnOnePairLeavesTheOtherAlone(
     uint256 stableSrcUnitsBefore = sourceUnits(q, STABLE());
     uint256 assetSharesBefore = sourceShares(q, ASSET());
     uint256 assetSrcUnitsBefore = sourceUnits(q, ASSET());
-    uint8 partsTotalBefore = roundPartsTotal(q, nq);
-    uint8 partsDoneBefore = roundPartsDone(q, nq);
+    uint256 redeemedBefore = roundStableRedeemed(q, nq);
     uint256 toSwapBefore = roundStableToSwap(q, nq);
     uint256 boughtBefore = roundAssetBought(q, nq);
     uint256 owedBefore = assetUnitsOwed(y);
@@ -52,24 +51,22 @@ rule callOnOnePairLeavesTheOtherAlone(
     uint8 statusBefore = planStatus(y);
 
     if (which == 0) {
-        startRound(e, p, parts);
+        startRound(e, p);
     } else if (which == 1) {
-        swapRoundPart(e, p, quotedOut, swapData);
+        swapRoundPart(e, p, amount, quotedOut, swapData);
     } else if (which == 2) {
-        resplitRound(e, p, parts);
-    } else if (which == 3) {
         settleRound(e, p);
+    } else if (which == 3) {
+        forceBuy(e, p, amount, assetIn);
     } else if (which == 4) {
-        forceBuy(e, p, parts);
-    } else if (which == 5) {
         syncPair(e, p);
-    } else if (which == 6) {
+    } else if (which == 5) {
         createPlan(e, p, amount, buys, owner);
-    } else if (which == 7) {
+    } else if (which == 6) {
         topUpPlan(e, x, amount);
-    } else if (which == 8) {
+    } else if (which == 7) {
         cancelPlan(e, x, toCore, receiver);
-    } else if (which == 9) {
+    } else if (which == 8) {
         withdrawBought(e, x, amount, toCore, receiver);
     } else {
         claimPlan(e, x, toCore, receiver);
@@ -84,8 +81,7 @@ rule callOnOnePairLeavesTheOtherAlone(
     assert sourceUnits(q, STABLE()) == stableSrcUnitsBefore;
     assert sourceShares(q, ASSET()) == assetSharesBefore;
     assert sourceUnits(q, ASSET()) == assetSrcUnitsBefore;
-    assert roundPartsTotal(q, nq) == partsTotalBefore;
-    assert roundPartsDone(q, nq) == partsDoneBefore;
+    assert roundStableRedeemed(q, nq) == redeemedBefore;
     assert roundStableToSwap(q, nq) == toSwapBefore;
     assert roundAssetBought(q, nq) == boughtBefore;
     assert assetUnitsOwed(y) == owedBefore;

@@ -2,7 +2,7 @@ import "setup.spec";
 
 /*
  * Access and timing: round calls work only for a keeper from the round's start; plans made from the lock join the
- * round after; a plan in the running round cannot top up or cancel.
+ * round after; a plan in the running round cannot top up or cancel; a paused pair stops its round and deposit calls.
  */
 
 /// Calls that stop while SmartDCA is paused
@@ -13,20 +13,19 @@ definition isPausable(method f) returns bool =
     f.selector == sig:cancelPlan(uint256, bool, address).selector ||
     f.selector == sig:claimPlan(uint256, bool, address).selector ||
     f.selector == sig:transferPlan(uint256, address).selector ||
-    f.selector == sig:startRound(uint32, uint8).selector ||
-    f.selector == sig:swapRoundPart(uint32, uint256, bytes).selector ||
-    f.selector == sig:resplitRound(uint32, uint8).selector ||
+    f.selector == sig:startRound(uint32).selector ||
+    f.selector == sig:swapRoundPart(uint32, uint256, uint256, bytes).selector ||
     f.selector == sig:settleRound(uint32).selector ||
-    f.selector == sig:forceBuy(uint32, uint8).selector ||
+    f.selector == sig:forceBuy(uint32, uint256, uint256).selector ||
     f.selector == sig:syncPair(uint32).selector;
 
-/// `startRound`, `swapRoundPart`, `resplitRound` and `settleRound` revert unless the caller is a keeper and the
-/// pair's next round has started
+/// `startRound`, `swapRoundPart` and `settleRound` revert unless the caller is a keeper and the pair's next round
+/// has started
 rule roundCallsNeedKeeperAndStart(
     env e,
     uint32 p,
     uint8 which,
-    uint8 parts,
+    uint256 stableIn,
     uint256 quotedOut,
     bytes swapData
 ) {
@@ -37,11 +36,9 @@ rule roundCallsNeedKeeperAndStart(
     bool allowed = isKeeper(e.msg.sender) && e.block.timestamp >= roundStart(next);
 
     if (which == 0) {
-        startRound@withrevert(e, p, parts);
+        startRound@withrevert(e, p);
     } else if (which == 1) {
-        swapRoundPart@withrevert(e, p, quotedOut, swapData);
-    } else if (which == 2) {
-        resplitRound@withrevert(e, p, parts);
+        swapRoundPart@withrevert(e, p, stableIn, quotedOut, swapData);
     } else {
         settleRound@withrevert(e, p);
     }
@@ -50,14 +47,14 @@ rule roundCallsNeedKeeperAndStart(
 }
 
 /// `forceBuy` reverts until `FALLBACK_DELAY` after the round's start
-rule forceBuyWaitsForTheDelay(env e, uint32 p, uint8 parts) {
+rule forceBuyWaitsForTheDelay(env e, uint32 p, uint256 stableOut, uint256 assetIn) {
     requireSaneSetup();
     requireKnownPair(p);
     require lastSettled(p) < max_uint32;
     uint32 next = require_uint32(lastSettled(p) + 1);
     require e.block.timestamp < roundStart(next) + FALLBACK_DELAY();
 
-    forceBuy@withrevert(e, p, parts);
+    forceBuy@withrevert(e, p, stableOut, assetIn);
 
     assert lastReverted;
 }
@@ -104,6 +101,41 @@ rule topUpRevertsOnDisabledPair(env e, uint256 x, uint256 amount) {
     require !pairEnabled(planPair(x));
 
     topUpPlan@withrevert(e, x, amount);
+
+    assert lastReverted;
+}
+
+/// On a paused pair, its round calls, `forceBuy`, new plans and top ups revert
+rule pausedPairBlocksItsCalls(
+    env e,
+    uint8 which,
+    uint32 p,
+    uint256 x,
+    uint256 amount,
+    uint256 assetIn,
+    uint256 quotedOut,
+    bytes swapData,
+    uint8 buys,
+    address owner
+) {
+    requireSaneSetup();
+    requireKnownPair(p);
+    require pairPaused(p);
+    require planPair(x) == p;
+
+    if (which == 0) {
+        startRound@withrevert(e, p);
+    } else if (which == 1) {
+        swapRoundPart@withrevert(e, p, amount, quotedOut, swapData);
+    } else if (which == 2) {
+        settleRound@withrevert(e, p);
+    } else if (which == 3) {
+        forceBuy@withrevert(e, p, amount, assetIn);
+    } else if (which == 4) {
+        createPlan@withrevert(e, p, amount, buys, owner);
+    } else {
+        topUpPlan@withrevert(e, x, amount);
+    }
 
     assert lastReverted;
 }
