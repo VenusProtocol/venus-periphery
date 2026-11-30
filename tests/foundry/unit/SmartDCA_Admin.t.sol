@@ -60,6 +60,8 @@ contract SmartDCA_AdminTest is SmartDCABase {
         dca.setMaxSlippage(1);
         _expectUnauthorized("setMaxOracleDeviation(uint16)");
         dca.setMaxOracleDeviation(1);
+        _expectUnauthorized("setPairPaused(uint32,bool)");
+        dca.setPairPaused(pairId, true);
         _expectUnauthorized("pause()");
         dca.pause();
         _expectUnauthorized("setYieldSource(uint32,uint8,uint8,address)");

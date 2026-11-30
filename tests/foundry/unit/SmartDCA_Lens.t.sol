@@ -222,11 +222,17 @@ contract SmartDCA_LensTest is SmartDCABase {
         assertEq(lens.getPair(dca, pairId).round, v.round, "same as after the pair catches up");
     }
 
-    function test_getPair_showsDisabled() public {
+    function test_getPair_showsDisabledAndPaused() public {
         _create(alice, 1200e18, 12);
-        assertTrue(lens.getPair(dca, pairId).enabled);
+        SmartDCALens.PairView memory v = lens.getPair(dca, pairId);
+        assertTrue(v.enabled);
+        assertFalse(v.paused);
         dca.setPairEnabled(pairId, false);
-        assertFalse(lens.getPair(dca, pairId).enabled);
+        dca.setPairPaused(pairId, true);
+
+        v = lens.getPair(dca, pairId);
+        assertFalse(v.enabled);
+        assertTrue(v.paused);
     }
 
     // ----- lens values against what the contract pays -----

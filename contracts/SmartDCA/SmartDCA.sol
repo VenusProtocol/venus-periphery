@@ -193,7 +193,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     ) external nonReentrant whenNotPaused returns (uint256 planId) {
         if (owner == address(0)) revert ZeroAddress();
         Pair storage pair = _pair(pairId);
-        if (!pair.enabled) revert PairDisabled();
+        if (!pair.enabled || pair.paused) revert PairDisabled();
         if (buys < minBuys || buys > maxBuys) revert InvalidBuys(buys, minBuys, maxBuys);
         uint256 minimum = minAmountPerBuy[pair.stable] * buys;
 
@@ -247,7 +247,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         Plan storage plan = _ownedActivePlan(planId);
         uint32 pairId = plan.pairId;
         Pair storage pair = pairs[pairId];
-        if (!pair.enabled) revert PairDisabled();
+        if (!pair.enabled || pair.paused) revert PairDisabled();
 
         uint8 buysSettled = _restartSchedule(plan, pairId, pair);
         uint8 buysLeft = plan.scheduleBuys;
@@ -420,6 +420,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     function forceBuy(uint32 pairId, uint256 stableOut, uint256 assetIn) external nonReentrant whenNotPaused {
         _checkAccessAllowed("forceBuy(uint32,uint256,uint256)");
         Pair storage pair = _pair(pairId);
+        if (pair.paused) revert PairPaused();
         uint256 forceBuyFrom = roundStart(pair.lastSettledRound + 1) + FALLBACK_DELAY;
         if (block.timestamp < forceBuyFrom) revert RoundNotStarted(forceBuyFrom);
 
@@ -582,6 +583,13 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         _checkAccessAllowed("setPairEnabled(uint32,bool)");
         _pair(pairId).enabled = enabled;
         emit PairEnabledUpdated(pairId, enabled);
+    }
+
+    /// @inheritdoc ISmartDCA
+    function setPairPaused(uint32 pairId, bool paused_) external {
+        _checkAccessAllowed("setPairPaused(uint32,bool)");
+        _pair(pairId).paused = paused_;
+        emit PairPausedUpdated(pairId, paused_);
     }
 
     /// @inheritdoc ISmartDCA
@@ -860,9 +868,10 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         IERC20(pair.asset).safeTransfer(receiver, amount);
     }
 
-    /// @dev Only keepers, and only from the round's start time
+    /// @dev Only keepers, only while the pair is not paused, and only from the round's start time
     function _checkRoundCaller(Pair storage pair) internal view {
         if (!isKeeper[msg.sender]) revert NotRoundCaller(msg.sender);
+        if (pair.paused) revert PairPaused();
         uint256 startsAt = roundStart(pair.lastSettledRound + 1);
         if (block.timestamp < startsAt) revert RoundNotStarted(startsAt);
     }

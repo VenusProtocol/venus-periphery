@@ -138,7 +138,7 @@ abstract contract SmartDCABase is Test {
 
     /// @dev Stable the pair's running round has left to swap
     function _stableLeft(uint32 pid) internal view returns (uint256 left) {
-        (, , , uint32 settled, , , , , ) = dca.pairs(pid);
+        (, , , uint32 settled, , , , , , ) = dca.pairs(pid);
         (, , , left, , , , , , , ) = dca.rounds(pid, settled + 1);
     }
 
@@ -174,6 +174,7 @@ abstract contract SmartDCABase is Test {
             p.enabled,
             p.lastSettledRound,
             p.lockEmittedRound,
+            p.paused,
             p.roundStableUnits,
             p.roundPrincipal,
             p.assetPerUnitIndex,

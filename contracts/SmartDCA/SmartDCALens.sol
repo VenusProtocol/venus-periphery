@@ -91,6 +91,7 @@ contract SmartDCALens {
      * @param stable Token sold
      * @param asset Token bought
      * @param enabled Whether new plans and top ups are allowed
+     * @param paused Whether the pair is paused on its own (see `setPairPaused`)
      * @param state Phase of the next round
      * @param round Next round, after skipping the empty rounds the next call would settle
      * @param lockTime Lock time of `round`
@@ -102,6 +103,7 @@ contract SmartDCALens {
         address stable;
         address asset;
         bool enabled;
+        bool paused;
         PairState state;
         uint32 round;
         uint256 lockTime;
@@ -222,6 +224,7 @@ contract SmartDCALens {
         v.stable = pair.stable;
         v.asset = pair.asset;
         v.enabled = pair.enabled;
+        v.paused = pair.paused;
         v.round = round;
         v.lockTime = dca.roundStart(round);
         v.stableToSwap = r.stableToSwap;
@@ -318,6 +321,7 @@ contract SmartDCALens {
             p.enabled,
             p.lastSettledRound,
             p.lockEmittedRound,
+            p.paused,
             p.roundStableUnits,
             p.roundPrincipal,
             p.assetPerUnitIndex,

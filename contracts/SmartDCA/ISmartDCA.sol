@@ -78,6 +78,8 @@ interface ISmartDCA {
      * @param enabled False stops new plans and top ups; running plans keep buying
      * @param lastSettledRound Last round that settled. The pair's next round is `lastSettledRound + 1`.
      * @param lockEmittedRound Last round `RoundLocked` was emitted for
+     * @param paused True stops the pair's round calls, `forceBuy`, new plans and top ups; withdraw, cancel, claim
+     *        and transfer keep working
      * @param roundStableUnits Stable units the next round sells: the sum of `stableUnitsPerBuy` over its plans
      * @param roundPrincipal Principal of the next round: the sum of `principalPerBuy` over its plans
      * @param assetPerUnitIndex Asset units bought per stable unit sold, summed over every settled round, scaled 1e36
@@ -90,6 +92,7 @@ interface ISmartDCA {
         bool enabled;
         uint32 lastSettledRound;
         uint32 lockEmittedRound;
+        bool paused;
         uint256 roundStableUnits;
         uint256 roundPrincipal;
         uint256 assetPerUnitIndex;
@@ -359,6 +362,13 @@ interface ISmartDCA {
     event PairEnabledUpdated(uint32 indexed pairId, bool enabled);
 
     /**
+     * @notice Emitted when a pair is paused or unpaused
+     * @param pairId The pair
+     * @param paused True when the pair's round calls, `forceBuy`, new plans and top ups are stopped
+     */
+    event PairPausedUpdated(uint32 indexed pairId, bool paused);
+
+    /**
      * @notice Emitted when the yield source of one side of a pair is set
      * @param pairId The pair
      * @param side Stable or Asset
@@ -469,8 +479,11 @@ interface ISmartDCA {
     /// @notice A pair was added with the same token as stable and asset.
     error SameTokens();
 
-    /// @notice A plan was created or topped up on a disabled pair.
+    /// @notice A plan was created or topped up on a disabled or paused pair.
     error PairDisabled();
+
+    /// @notice A round call or `forceBuy` was made on a paused pair.
+    error PairPaused();
 
     /// @notice A pair with this stable and asset already exists.
     error PairExists();
@@ -572,7 +585,7 @@ interface ISmartDCA {
      *      after it from the lock time on. During an overrun (a round still running past the next 15th) that is the
      *      round right after the running one, not the calendar month.
      *
-     *      Reverts if `owner` is the zero address, if the pair is unknown or disabled, if `buys` is outside `minBuys`
+     *      Reverts if `owner` is the zero address, if the pair is unknown, disabled or paused, if `buys` is outside `minBuys`
      *      to `maxBuys`, or if the stable received is under `minAmountPerBuy` of the stable times `buys`. The stable
      *      received is counted as a balance change, so for a token that charges a transfer fee it is below `amount`.
      * @param pairId Pair to buy on
@@ -591,7 +604,7 @@ interface ISmartDCA {
      *      so far is kept aside, and the stable still waiting plus the new deposit is split evenly over the buys left.
      *
      *      Reverts if the plan is in a round past its lock time that has not settled, if every buy has settled, if
-     *      the pair is disabled, or if the stable received, counted as a balance change, is under `minAmountPerBuy`
+     *      the pair is disabled or paused, or if the stable received, counted as a balance change, is under `minAmountPerBuy`
      *      times the buys left.
      * @param planId The plan
      * @param amount Stable amount to add, in the stable's decimals
@@ -667,7 +680,7 @@ interface ISmartDCA {
      *      with nothing done.
      *
      *      The fee is `feeRateBps` of what the round redeems above its principal, and the rate is fixed for the
-     *      round here. Reverts if the round already started, or if the redeem returns nothing.
+     *      round here. Reverts if the round already started, if the redeem returns nothing, or if the pair is paused.
      * @param pairId The pair
      * @custom:event Emits RoundSettled for each empty round it settles first, RoundLocked on the first call of a
      *      locked round, RoundFeeCollected when the fee is not zero, and RoundStarted.
@@ -775,7 +788,8 @@ interface ISmartDCA {
     function setMaxOracleDeviation(uint16 newMaxOracleDeviationBps) external;
 
     /**
-     * @notice Pauses every user and round call. Views, admin setters and `claimRewards` keep working.
+     * @notice Pauses every user and round call on every pair. Views, admin setters and `claimRewards` keep working.
+     *         To stop one pair only, use `setPairPaused`.
      * @custom:access Controlled by AccessControlManager
      * @custom:event Emits Paused.
      */
@@ -857,6 +871,19 @@ interface ISmartDCA {
      * @custom:event Emits PairEnabledUpdated.
      */
     function setPairEnabled(uint32 pairId, bool enabled) external;
+
+    /**
+     * @notice Pauses or unpauses one pair: stops its round calls, `forceBuy`, new plans and top ups. Other pairs keep
+     *         running.
+     * @dev Users of the pair can still withdraw, cancel, claim and transfer. A plan in a round past its lock time
+     *      still cannot cancel until that round settles (`PlanInRunningRound`), so it waits for the unpause. Rounds
+     *      whose lock time passes while paused run one after another once unpaused.
+     * @param pairId The pair
+     * @param paused_ True to pause, false to unpause
+     * @custom:access Controlled by AccessControlManager
+     * @custom:event Emits PairPausedUpdated.
+     */
+    function setPairPaused(uint32 pairId, bool paused_) external;
 
     /**
      * @notice Unpauses user and round calls.

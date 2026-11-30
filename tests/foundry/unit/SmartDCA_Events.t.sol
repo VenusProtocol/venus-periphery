@@ -99,6 +99,15 @@ contract SmartDCA_EventsTest is SmartDCABase {
         dca.forceBuy(pairId, 100e18, 1e15);
     }
 
+    function test_setPairPausedEmits() public {
+        vm.expectEmit(address(dca));
+        emit ISmartDCA.PairPausedUpdated(pairId, true);
+        dca.setPairPaused(pairId, true);
+        vm.expectEmit(address(dca));
+        emit ISmartDCA.PairPausedUpdated(pairId, false);
+        dca.setPairPaused(pairId, false);
+    }
+
     /// @dev Empty rounds settle with every amount 0 and emit no `RoundLocked`
     function test_emptyRoundsSettleWithZerosAndNoRoundLocked() public {
         vm.warp(dca.roundStart(DEC));

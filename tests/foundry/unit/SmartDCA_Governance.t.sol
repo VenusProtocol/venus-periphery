@@ -65,6 +65,28 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
         assertEq(uint8(_plan(planId).status), uint8(ISmartDCA.PlanStatus.Cancelled));
     }
 
+    /// @dev A pair paused mid round holds the round where it is; after the unpause the keeper finishes it
+    function test_setPairPaused_midRoundHoldsTheRound() public {
+        _start();
+        vm.prank(keeper);
+        dca.swapRoundPart(pairId, 50e18, ANY_QUOTE, _swapData(pairId));
+        dca.setPairPaused(pairId, true);
+
+        bytes memory data = _swapData(pairId);
+        vm.startPrank(keeper);
+        vm.expectRevert(ISmartDCA.PairPaused.selector);
+        dca.swapRoundPart(pairId, 50.95e18, ANY_QUOTE, data);
+        vm.stopPrank();
+        assertEq(_round(NOV).stableToSwap, 50.95e18);
+
+        dca.setPairPaused(pairId, false);
+        vm.startPrank(keeper);
+        dca.swapRoundPart(pairId, 50.95e18, ANY_QUOTE, data);
+        dca.settleRound(pairId);
+        vm.stopPrank();
+        assertEq(_pair().lastSettledRound, NOV);
+    }
+
     /// @dev A raised minimum per buy applies to top ups of existing plans
     function test_setMinAmountPerBuy_raisedAppliesToTopUps() public {
         dca.setMinAmountPerBuy(address(usdt), 100e18);
@@ -153,7 +175,7 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
 
     // ----- access and pause -----
 
-    function test_acm_gatesAddPairAndTheFallbackSetter() public {
+    function test_acm_gatesAddPairPairPauseAndTheFallbackSetter() public {
         vm.startPrank(stranger);
         vm.expectRevert(_unauthorized("addPair(address,address,uint8,address,uint8,address)"));
         dca.addPair(
@@ -164,6 +186,8 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
             ISmartDCA.SourceKind.Core,
             address(vBTC)
         );
+        vm.expectRevert(_unauthorized("setPairPaused(uint32,bool)"));
+        dca.setPairPaused(pairId, true);
         vm.expectRevert(_unauthorized("setFallbackSlippage(uint16)"));
         dca.setFallbackSlippage(10);
         vm.stopPrank();
@@ -247,5 +271,7 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
         dca.syncPair(0);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.UnknownPair.selector, 9));
         dca.createPlan(9, 100e18, 2, alice);
+        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.UnknownPair.selector, 9));
+        dca.setPairPaused(9, true);
     }
 }

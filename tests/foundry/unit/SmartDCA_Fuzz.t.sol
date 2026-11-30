@@ -266,6 +266,7 @@ contract SmartDCA_FuzzTest is SmartDCABase {
             p.enabled,
             p.lastSettledRound,
             p.lockEmittedRound,
+            p.paused,
             p.roundStableUnits,
             p.roundPrincipal,
             p.assetPerUnitIndex,
@@ -290,7 +291,7 @@ contract SmartDCA_FuzzTest is SmartDCABase {
         dca.setMaxSlippage(100);
     }
 
-    /// @notice The random walk with `forceBuy`, transfer, pause, stable moves between two Hubs, sweeps of
+    /// @notice The random walk with `forceBuy`, pair pauses, transfer, pause, stable moves between two Hubs, sweeps of
     ///         every token, and jumps long enough to overrun. After every step the pair checks hold, both Hubs hold
     ///         exactly the shares the pairs track, and the plans' pending stable in a started round adds up to the
     ///         round's net. At the end every plan still exits.
@@ -303,7 +304,8 @@ contract SmartDCA_FuzzTest is SmartDCABase {
             uint256 pick = _rnd(14);
             uint32 pid = _rnd(2) == 0 ? pairId : ethPairId;
             if (pick < 8) _randomStep();
-            else if (pick <= 9) _forceBuyStep(pid);
+            else if (pick == 8) _forceBuyStep(pid);
+            else if (pick == 9) _govCall(abi.encodeCall(dca.setPairPaused, (pid, !_pairOf(pid).paused)));
             else if (pick == 10 && ids.length != 0) {
                 uint256 id = ids[_rnd(ids.length)];
                 _call(_plan(id).owner, abi.encodeCall(dca.transferPlan, (id, users[_rnd(4)])));
@@ -328,6 +330,9 @@ contract SmartDCA_FuzzTest is SmartDCABase {
             _checkPending(ethPairId);
             _checkStableShares();
         }
+        // A pair left paused would never finish its rounds
+        dca.setPairPaused(pairId, false);
+        dca.setPairPaused(ethPairId, false);
         _drain();
         assertEq(panics, 0, "arithmetic panic");
     }

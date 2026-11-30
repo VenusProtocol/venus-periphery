@@ -137,13 +137,14 @@ contract Fork_SmartDCATest is Test {
 
     /// @dev The Normal Timelock holds the ACM admin role, so it grants this test the setters it calls
     function _grantAdminCalls() internal {
-        string[9] memory sigs = [
+        string[10] memory sigs = [
             "setYieldSource(uint32,uint8,uint8,address)",
             "setMinAmountPerBuy(address,uint256)",
             "addPair(address,address,uint8,address,uint8,address)",
             "setKeeper(address,bool)",
             "setFeeRate(uint16)",
             "sweepToken(address,address)",
+            "setPairPaused(uint32,bool)",
             "forceBuy(uint32,uint256,uint256)",
             "setAllowedRouter(address,bool)",
             "setMaxOracleDeviation(uint16)"
@@ -276,7 +277,7 @@ contract Fork_SmartDCATest is Test {
     function test_round_feeOnARealMonthOfHubYield() public onlyFork {
         dca.setFeeRate(1_000);
         _create(alice, pairId, DEPOSIT, 2);
-        (, , , , , , uint256 roundPrincipal, , ) = dca.pairs(pairId);
+        (, , , , , , , uint256 roundPrincipal, , ) = dca.pairs(pairId);
 
         _runRound(pairId, 1);
 
@@ -478,8 +479,8 @@ contract Fork_SmartDCATest is Test {
         (, , , uint256 btcPairUnits) = dca.yieldSources(pairId, ISmartDCA.Side.Stable);
         (, , , uint256 bnbPairUnits) = dca.yieldSources(bnbPair, ISmartDCA.Side.Stable);
         uint256 usdtUnits = btcPairUnits + bnbPairUnits;
-        (, , , , , uint256 dueBtc, , , ) = dca.pairs(pairId);
-        (, , , , , uint256 dueBnb, , , ) = dca.pairs(bnbPair);
+        (, , , , , , uint256 dueBtc, , , ) = dca.pairs(pairId);
+        (, , , , , , uint256 dueBnb, , , ) = dca.pairs(bnbPair);
         // Plus each plan's per-buy rounding (under `buys` units), left until the plan exits
         assertGe(usdtUnits, dueBtc + dueBnb, "USDT units cover what the two pairs still owe");
         assertLe(usdtUnits, dueBtc + dueBnb + 4, "and only rounding beyond it");
@@ -615,7 +616,7 @@ contract Fork_SmartDCATest is Test {
     }
 
     function _lastSettled(uint32 pid) internal view returns (uint32 settled) {
-        (, , , settled, , , , , ) = dca.pairs(pid);
+        (, , , settled, , , , , , ) = dca.pairs(pid);
     }
 
     /// @dev Runs the pair's next swap the way the keeper does: picks the size, gets a fresh quote, then the signed
@@ -629,7 +630,7 @@ contract Fork_SmartDCATest is Test {
 
     /// @dev Size of the pair's next swap: an even share of what is left over the swaps still planned
     function _amountIn(uint32 pid) internal view returns (uint256) {
-        (, , , uint32 settled, , , , , ) = dca.pairs(pid);
+        (, , , uint32 settled, , , , , , ) = dca.pairs(pid);
         (, , , uint256 stableToSwap, , , , , , , ) = dca.rounds(pid, settled + 1);
         return stableToSwap / partsLeft[pid];
     }
@@ -647,7 +648,7 @@ contract Fork_SmartDCATest is Test {
     ///      amount SmartDCA will send, and sweeps the asset (and any stable left) back to SmartDCA. Signed for
     ///      SmartDCA as the caller, with `key`.
     function _signedSwapData(uint32 pid, uint256 key) internal view returns (bytes memory) {
-        (address stable, address asset, , uint32 settled, , , , , ) = dca.pairs(pid);
+        (address stable, address asset, , uint32 settled, , , , , , ) = dca.pairs(pid);
         uint256 amountIn = _amountIn(pid);
 
         bytes[] memory calls = new bytes[](4);

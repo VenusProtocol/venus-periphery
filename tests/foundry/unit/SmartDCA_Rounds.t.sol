@@ -640,6 +640,80 @@ contract SmartDCA_RoundsTest is SmartDCABase {
         dca.claimPlan(id, false, alice);
     }
 
+    /// @dev A paused pair stops its round calls, forceBuy, new plans and top ups; its users can still leave, and the
+    ///      other pair keeps running
+    function test_setPairPaused_stopsOnlyThatPairAndKeepsExitsOpen() public {
+        MockERC20 eth = new MockERC20("ETH", "ETH", 18);
+        MockVToken vETH = new MockVToken(address(eth), VBTC_RATE);
+        comptroller.list(address(vETH));
+        oracle.setPrice(address(eth), BTC_PRICE);
+        uint32 ethPairId = _addPair(address(usdt), address(eth), address(hub), address(vETH));
+        uint256 aliceId = _create(alice, 1200e18, 12);
+        uint256 waitingId = _create(carol, 1200e18, 12);
+        usdt.mint(bob, 1200e18);
+        vm.startPrank(bob);
+        usdt.approve(address(dca), 1200e18);
+        dca.createPlan(ethPairId, 1200e18, 12, bob);
+        vm.stopPrank();
+        _runRound(1);
+
+        vm.expectEmit(address(dca));
+        emit ISmartDCA.PairPausedUpdated(pairId, true);
+        dca.setPairPaused(pairId, true);
+        assertTrue(_pair().paused);
+
+        vm.warp(dca.nextLockTime(pairId));
+        vm.startPrank(keeper);
+        vm.expectRevert(ISmartDCA.PairPaused.selector);
+        dca.startRound(pairId);
+        vm.expectRevert(ISmartDCA.PairPaused.selector);
+        dca.settleRound(pairId);
+        vm.expectRevert(ISmartDCA.PairPaused.selector);
+        dca.swapRoundPart(pairId, 100e18, ANY_QUOTE, _swapData(pairId));
+        // The other pair runs as usual
+        dca.startRound(ethPairId);
+        dca.swapRoundPart(ethPairId, 100e18, ANY_QUOTE, _swapData(ethPairId));
+        dca.settleRound(ethPairId);
+        vm.stopPrank();
+
+        vm.warp(dca.nextLockTime(pairId) + 1 days);
+        vm.expectRevert(ISmartDCA.PairPaused.selector);
+        dca.forceBuy(pairId, 100e18, 1e15);
+
+        usdt.mint(alice, 100e18);
+        vm.startPrank(alice);
+        usdt.approve(address(dca), 100e18);
+        vm.expectRevert(ISmartDCA.PairDisabled.selector);
+        dca.createPlan(pairId, 100e18, 2, alice);
+        // Alice's plan is in the locked round, so it waits; what she bought can still be withdrawn
+        vm.expectRevert(ISmartDCA.PlanInRunningRound.selector);
+        dca.cancelPlan(aliceId, false, alice);
+        dca.withdrawBought(aliceId, type(uint256).max, false, alice);
+        dca.transferPlan(aliceId, bob);
+        vm.stopPrank();
+        assertGt(btcb.balanceOf(alice), 0);
+
+        // After the unpause the round runs and the plans can leave again
+        dca.setPairPaused(pairId, false);
+        vm.startPrank(keeper);
+        dca.startRound(pairId);
+        // Alice's and Carol's 100 each
+        dca.swapRoundPart(pairId, 200e18, ANY_QUOTE, _swapData(pairId));
+        dca.settleRound(pairId);
+        vm.stopPrank();
+        vm.prank(carol);
+        dca.cancelPlan(waitingId, false, carol);
+    }
+
+    function test_setPairPaused_onlyWithPermissionAndForAKnownPair() public {
+        acm.setAllowAll(address(this), false);
+        vm.expectRevert();
+        dca.setPairPaused(pairId, true);
+        acm.setAllowAll(address(this), true);
+        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.UnknownPair.selector, 9));
+        dca.setPairPaused(9, true);
+    }
+
     function _startNovRound() internal {
         vm.warp(NOV_LOCK);
         vm.prank(keeper);

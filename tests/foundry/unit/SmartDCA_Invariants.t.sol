@@ -49,6 +49,7 @@ contract SmartDCAHandler is Test {
     uint256 public forceBuys;
     uint256 public buysStarted;
     uint256 public orders;
+    uint256 public pairPauses;
     uint256 public settles;
 
     constructor(
@@ -176,11 +177,17 @@ contract SmartDCAHandler is Test {
         uint256 stableOut = _round(pid).stableToSwap / bound(parts, 1, 3);
         // Both assets are priced like BTCB at 100,000 USDT
         uint256 assetIn = stableOut / 100_000 + 1;
-        (, address asset, , , , , , , ) = DCA.pairs(pid);
+        (, address asset, , , , , , , , ) = DCA.pairs(pid);
         MockERC20(asset).mint(address(this), assetIn);
         MockERC20(asset).approve(address(DCA), assetIn);
         (bool ok, ) = _call(address(this), abi.encodeCall(DCA.forceBuy, (pid, stableOut, assetIn)));
         if (ok) ++forceBuys;
+    }
+
+    /// @notice Pauses or unpauses one pair, as the Guardian
+    function setPairPaused(uint256 pairSeed, bool paused) external {
+        (bool ok, ) = _call(address(this), abi.encodeCall(DCA.setPairPaused, (pairIds[pairSeed % 2], paused)));
+        if (ok) ++pairPauses;
     }
 
     // ----- market and admin -----
@@ -234,7 +241,7 @@ contract SmartDCAHandler is Test {
     }
 
     function _round(uint32 pid) internal view returns (ISmartDCA.Round memory r) {
-        (, , , uint32 lastSettledRound, , , , , ) = DCA.pairs(pid);
+        (, , , uint32 lastSettledRound, , , , , , ) = DCA.pairs(pid);
         (, r.stableRedeemed, , r.stableToSwap, , , , , , , ) = DCA.rounds(pid, lastSettledRound + 1);
     }
 }
@@ -285,18 +292,19 @@ contract SmartDCA_InvariantsTest is SmartDCABase {
         acm.setAllowAll(address(handler), true);
         targetContract(address(handler));
 
-        bytes4[] memory actions = new bytes4[](11);
+        bytes4[] memory actions = new bytes4[](12);
         actions[0] = SmartDCAHandler.createPlan.selector;
         actions[1] = SmartDCAHandler.topUpPlan.selector;
         actions[2] = SmartDCAHandler.withdrawBought.selector;
         actions[3] = SmartDCAHandler.cancelPlan.selector;
         actions[4] = SmartDCAHandler.claimPlan.selector;
         actions[5] = SmartDCAHandler.roundStep.selector;
-        actions[6] = SmartDCAHandler.moveRates.selector;
-        actions[7] = SmartDCAHandler.setFeeRate.selector;
-        actions[8] = SmartDCAHandler.passTime.selector;
-        actions[9] = SmartDCAHandler.transferPlan.selector;
-        actions[10] = SmartDCAHandler.forceBuy.selector;
+        actions[6] = SmartDCAHandler.setPairPaused.selector;
+        actions[7] = SmartDCAHandler.moveRates.selector;
+        actions[8] = SmartDCAHandler.setFeeRate.selector;
+        actions[9] = SmartDCAHandler.passTime.selector;
+        actions[10] = SmartDCAHandler.transferPlan.selector;
+        actions[11] = SmartDCAHandler.forceBuy.selector;
         // Without this the fuzzer also spends calls on the handler's getters.
         targetSelector(FuzzSelector({ addr: address(handler), selectors: actions }));
     }
@@ -406,7 +414,7 @@ contract SmartDCA_InvariantsTest is SmartDCABase {
         console.log("plans", handler.creates(), "top ups", handler.topUps());
         console.log("withdraws", handler.withdraws(), "cancels", handler.cancels());
         console.log("claims", handler.claims(), "buys started", handler.buysStarted());
-        console.log("orders", handler.orders());
+        console.log("orders", handler.orders(), "pair pauses", handler.pairPauses());
         console.log("settles", handler.settles(), "transfers", handler.transfers());
         console.log("force buys", handler.forceBuys());
     }
@@ -496,6 +504,7 @@ contract SmartDCA_InvariantsTest is SmartDCABase {
             p.enabled,
             p.lastSettledRound,
             p.lockEmittedRound,
+            p.paused,
             p.roundStableUnits,
             p.roundPrincipal,
             p.assetPerUnitIndex,
