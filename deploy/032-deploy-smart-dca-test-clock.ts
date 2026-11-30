@@ -15,7 +15,7 @@ const FORCE_BUY_DELAY = 60 * 60;
 /** Keeper of the copy, backend signer of its SwapHelper, and the account every admin function is granted to. */
 const OPERATOR = "0xeb7C78B4FE5DEC386983e86F14733D7F675983c2";
 
-// Pairs and settings of VIP-684 (vips `vips/vip-684/bsctestnet.ts`)
+// Pairs and settings of VIP-685 (vips `vips/vip-685/bsctestnet.ts`)
 const USDT = "0xA11c8D9DC9b66E209Ef60F0C8D969D3CD988782c";
 const USDC = "0x16227D60f7a0e586C66B005219dfc887D13C9531";
 const U = "0x180Bc1a9843A65D4116e44886FD3558515a56A49";
@@ -155,7 +155,7 @@ async function grantPermissions({ deployments, deployer }: Ctx, dca: string): Pr
   }
 }
 
-/** The configuration of VIP-684 with the operator as keeper; every step is skipped once done. */
+/** The configuration of VIP-685 with the operator as keeper; every step is skipped once done. */
 async function configure({ deployments, deployer }: Ctx): Promise<void> {
   const { execute, read } = deployments;
   const run = (method: string, ...args: unknown[]) => execute(DCA, { from: deployer, log: true }, method, ...args);
@@ -192,7 +192,7 @@ async function handOver({ deployments, deployer }: Ctx): Promise<void> {
 /**
  * Deploys, under names of their own so the live testnet records stay untouched, an AccessControlManager for the copy,
  * a SwapHelper signed by the operator, SmartDCAAdminLib and the SmartDCATestClock proxy behind a ProxyAdmin of its own;
- * then configures the copy like VIP-684 and hands every role to the operator. The existing SmartDCALens serves it.
+ * then configures the copy like VIP-685 and hands every role to the operator. The existing SmartDCALens serves it.
  */
 const func: DeployFunction = async function ({ getNamedAccounts, deployments, network }: HardhatRuntimeEnvironment) {
   const { deployer } = await getNamedAccounts();
