@@ -29,7 +29,7 @@ contract SmartDCA_AcceptanceTest is SmartDCABase {
         vm.startPrank(keeper);
         dca.settleRound(pairId);
         assertEq(_pair().roundStableUnits, 200e24, "alice and carol both in December");
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
         vm.stopPrank();
         assertEq(_round(DEC).stableRedeemed, 200e18);
     }
@@ -45,13 +45,13 @@ contract SmartDCA_AcceptanceTest is SmartDCABase {
 
         vm.startPrank(keeper);
         dca.settleRound(pairId);
-        dca.startRound(pairId, 1);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.startRound(pairId);
+        _swap(pairId, _stableLeft(pairId));
         dca.settleRound(pairId);
         assertEq(_pair().lastSettledRound, DEC);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
         vm.stopPrank();
-        assertEq(_round(JAN).partsTotal, 1, "January starts at once");
+        assertGt(_round(JAN).stableRedeemed, 0, "January starts at once");
         assertEq(_round(DEC).stableRedeemed, 200e18, "carol bought in December");
     }
 
@@ -128,53 +128,51 @@ contract SmartDCA_AcceptanceTest is SmartDCABase {
         assertEq(btcb.balanceOf(alice), 1e15, "November only");
     }
 
-    // ----- acceptance 5: round callers on swapRoundPart, resplit and settle -----
+    // ----- acceptance 5: round callers on swapRoundPart and settle -----
 
-    function test_callers_executeResplitSettle() public {
+    function test_callers_swapAndSettle() public {
         _create(alice, 1200e18, 12);
         vm.warp(NOV_LOCK);
         vm.prank(keeper);
-        dca.startRound(pairId, 2);
+        dca.startRound(pairId);
 
         address stranger = makeAddr("stranger");
         vm.startPrank(stranger);
         vm.expectPartialRevert(ISmartDCA.NotRoundCaller.selector);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
-        vm.expectPartialRevert(ISmartDCA.NotRoundCaller.selector);
-        dca.resplitRound(pairId, 3);
+        dca.swapRoundPart(pairId, 50e18, ANY_QUOTE, _swapData(pairId));
         vm.expectPartialRevert(ISmartDCA.NotRoundCaller.selector);
         dca.settleRound(pairId);
         vm.stopPrank();
 
         vm.startPrank(keeper);
-        dca.resplitRound(pairId, 3);
-        for (uint256 i; i < 3; ++i) dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        _swap(pairId, 30e18);
+        _swap(pairId, 30e18);
+        _swap(pairId, 40e18);
         dca.settleRound(pairId);
         vm.stopPrank();
         assertEq(_pair().lastSettledRound, NOV);
     }
 
-    // ----- acceptance 8: resplit after two of four parts -----
+    // ----- acceptance 8: the keeper sells smaller swaps after two of four -----
 
-    function test_resplitRound_sixEqualPartsAfterTwoOfFour() public {
-        _create(alice, 1152e18, 12); // 96 USDT a round, 24 a part
+    function test_swapRoundPart_smallerSwapsAfterTwoOfFour() public {
+        _create(alice, 1152e18, 12); // 96 USDT a round, 24 a swap
         _startAndSwap(4);
         vm.startPrank(keeper);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        _swap(pairId, 24e18);
         uint256 left = _round(NOV).stableToSwap;
         assertEq(left, 48e18);
 
-        dca.resplitRound(pairId, 6);
-        vm.expectRevert(ISmartDCA.AlreadyResplit.selector);
-        dca.resplitRound(pairId, 3);
+        // The pool got thinner: the keeper sells the rest in six swaps of 8
         for (uint256 i; i < 6; ++i) {
             uint256 before = _round(NOV).stableToSwap;
-            dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
-            assertEq(before - _round(NOV).stableToSwap, 8e18, "equal parts");
+            _swap(pairId, 8e18);
+            assertEq(before - _round(NOV).stableToSwap, 8e18, "the size the keeper picked");
         }
+        dca.settleRound(pairId);
         vm.stopPrank();
         assertEq(_round(NOV).stableToSwap, 0);
-        assertEq(_round(NOV).partsTotal, 8);
+        assertEq(_pair().lastSettledRound, NOV);
     }
 
     // ----- acceptance 13: a plan made during Lock tops up while the pair executes -----
@@ -185,14 +183,14 @@ contract SmartDCA_AcceptanceTest is SmartDCABase {
         vm.warp(NOV_LOCK + 1 hours);
         uint256 id = _create(carol, 300e18, 3);
         vm.prank(keeper);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
 
         _topUp(carol, id, 300e18);
         assertEq(_plan(id).scheduleFirstRound, DEC);
         assertEq(_plan(id).scheduleBuys, 3);
 
         vm.startPrank(keeper);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        _swap(pairId, _stableLeft(pairId));
         dca.settleRound(pairId);
         vm.stopPrank();
         assertEq(_pair().roundStableUnits, 300e24, "alice 100 and carol 200");
@@ -210,9 +208,9 @@ contract SmartDCA_AcceptanceTest is SmartDCABase {
         swapHelper.setRate(0.9985e13);
         vm.warp(NOV_LOCK);
         vm.startPrank(keeper);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.SlippageExceeded.selector, 0.9985e15, 0.999e15));
-        dca.swapRoundPart(pairId, 1e15, _swapData(pairId));
+        dca.swapRoundPart(pairId, 100e18, 1e15, _swapData(pairId));
         vm.stopPrank();
 
         vm.expectRevert(ISmartDCA.AboveHardCap.selector);
@@ -220,7 +218,7 @@ contract SmartDCA_AcceptanceTest is SmartDCABase {
         dca.setMaxSlippage(20);
 
         vm.startPrank(keeper);
-        dca.swapRoundPart(pairId, 1e15, _swapData(pairId));
+        dca.swapRoundPart(pairId, 100e18, 1e15, _swapData(pairId));
         dca.settleRound(pairId);
         vm.stopPrank();
         assertEq(_pair().lastSettledRound, NOV);
@@ -304,15 +302,15 @@ contract SmartDCA_AcceptanceTest is SmartDCABase {
     function _startAndSwap(uint8 parts) internal {
         vm.warp(NOV_LOCK);
         vm.startPrank(keeper);
-        dca.startRound(pairId, parts);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.startRound(pairId);
+        _swap(pairId, _part(pairId, parts));
         vm.stopPrank();
     }
 
     function _runEthRound(uint32 ethPairId) internal {
         vm.startPrank(keeper);
-        dca.startRound(ethPairId, 1);
-        dca.swapRoundPart(ethPairId, ANY_QUOTE, _swapData(ethPairId));
+        dca.startRound(ethPairId);
+        _swap(ethPairId, _stableLeft(ethPairId));
         dca.settleRound(ethPairId);
         vm.stopPrank();
     }
@@ -322,9 +320,9 @@ contract SmartDCA_AcceptanceTest is SmartDCABase {
         vm.warp(NOV_LOCK);
         vm.startPrank(keeper);
         uint256 g = gasleft();
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
         startGas = g - gasleft();
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        _swap(pairId, _stableLeft(pairId));
         g = gasleft();
         dca.settleRound(pairId);
         settleGas = g - gasleft();

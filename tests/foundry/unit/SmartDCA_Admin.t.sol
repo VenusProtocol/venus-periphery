@@ -31,7 +31,6 @@ contract SmartDCA_AdminTest is SmartDCABase {
         dca.initialize(address(acm), reserve);
         assertEq(dca.reserve(), reserve);
         assertEq(dca.maxSlippageBps(), 10);
-        assertEq(dca.maxParts(), 10);
         assertEq(dca.minBuys(), 2);
         assertEq(dca.maxBuys(), 60);
     }
@@ -61,8 +60,6 @@ contract SmartDCA_AdminTest is SmartDCABase {
         dca.setMaxSlippage(1);
         _expectUnauthorized("setMaxOracleDeviation(uint16)");
         dca.setMaxOracleDeviation(1);
-        _expectUnauthorized("setMaxParts(uint8)");
-        dca.setMaxParts(1);
         _expectUnauthorized("pause()");
         dca.pause();
         _expectUnauthorized("setYieldSource(uint32,uint8,uint8,address)");
@@ -95,10 +92,6 @@ contract SmartDCA_AdminTest is SmartDCABase {
         dca.setMaxSlippage(101);
         vm.expectRevert(ISmartDCA.AboveHardCap.selector);
         dca.setMaxOracleDeviation(10_001);
-        vm.expectRevert(ISmartDCA.AboveHardCap.selector);
-        dca.setMaxParts(51);
-        vm.expectRevert(ISmartDCA.InvalidParameter.selector);
-        dca.setMaxParts(0);
         vm.expectRevert(ISmartDCA.AboveHardCap.selector);
         dca.setBuyBounds(2, 121);
         vm.expectRevert(ISmartDCA.InvalidParameter.selector);
@@ -283,8 +276,8 @@ contract SmartDCA_AdminTest is SmartDCABase {
 
         vm.warp(dca.nextLockTime(pairId));
         vm.startPrank(keeper);
-        dca.startRound(pairId, 1);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.startRound(pairId);
+        _swap(pairId, _stableLeft(pairId));
         vBTC.setErrors(1, 0);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.SourceCallFailed.selector, address(vBTC), 1));
         dca.settleRound(pairId);
@@ -332,7 +325,7 @@ contract SmartDCA_AdminTest is SmartDCABase {
         // Mid-round stable is owed to the round
         vm.warp(NOV_LOCK);
         vm.prank(keeper);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
         usdt.mint(address(dca), 1e18);
         dca.sweepToken(address(usdt), stranger);
         assertEq(usdt.balanceOf(stranger), 1e18);
@@ -396,9 +389,6 @@ contract SmartDCA_AdminTest is SmartDCABase {
         emit ISmartDCA.MaxOracleDeviationUpdated(10_000, 0);
         dca.setMaxOracleDeviation(0);
         vm.expectEmit(address(dca));
-        emit ISmartDCA.MaxPartsUpdated(10, 50);
-        dca.setMaxParts(50);
-        vm.expectEmit(address(dca));
         emit ISmartDCA.BuyBoundsUpdated(2, 60, 1, 120);
         dca.setBuyBounds(1, 120);
         vm.expectEmit(address(dca));
@@ -411,7 +401,6 @@ contract SmartDCA_AdminTest is SmartDCABase {
         assertEq(dca.feeRateBps(), 2_000);
         assertEq(dca.maxSlippageBps(), 100);
         assertEq(dca.maxOracleDeviationBps(), 0);
-        assertEq(dca.maxParts(), 50);
         assertEq(dca.minBuys(), 1);
         assertEq(dca.maxBuys(), 120);
         assertEq(dca.minAmountPerBuy(address(usdt)), 1);
@@ -474,7 +463,7 @@ contract SmartDCA_AdminTest is SmartDCABase {
         vm.warp(NOV_LOCK);
         vm.prank(keeper);
         vm.expectPartialRevert(ISmartDCA.NotRoundCaller.selector);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
     }
 
     /// @dev Core to Hub and back: plans keep their units, and claim to Core needs a Core source
@@ -516,8 +505,8 @@ contract SmartDCA_AdminTest is SmartDCABase {
         _create(alice, 1200e18, 12);
         vm.warp(NOV_LOCK);
         vm.startPrank(keeper);
-        dca.startRound(pairId, 2);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.startRound(pairId);
+        _swap(pairId, 50e18);
         vm.stopPrank();
 
         btcb.mint(address(dca), 7);

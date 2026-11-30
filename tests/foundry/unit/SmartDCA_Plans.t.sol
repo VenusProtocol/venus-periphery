@@ -151,8 +151,8 @@ contract SmartDCA_PlansTest is SmartDCABase {
 
         vm.warp(dca.nextLockTime(pairId));
         vm.startPrank(keeper);
-        dca.startRound(pairId, 1);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.startRound(pairId);
+        _swap(pairId, _stableLeft(pairId));
         vm.stopPrank();
         assertGt(_round(DEC).assetBought, 0, "December bought, not settled");
 

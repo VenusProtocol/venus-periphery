@@ -239,7 +239,7 @@ library SmartDCAAdminLib {
 
             ISmartDCA.Pair storage pair = pairs[id];
             ISmartDCA.Round storage r = rounds[id][pair.lastSettledRound + 1];
-            if (r.partsTotal == 0) continue;
+            if (r.stableRedeemed == 0) continue;
             if (pair.stable == token) owed += r.stableToSwap;
             if (pair.asset == token) owed += r.assetBought;
         }

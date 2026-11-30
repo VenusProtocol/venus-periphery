@@ -106,6 +106,8 @@ contract Fork_SmartDCATest is Test {
     bool internal forkLive;
     /// @dev PancakeSwap V3 path the next swap of each pair takes; the backend picks it per part
     mapping(uint32 => bytes) internal routeOf;
+    /// @dev Swaps the keeper still plans for each pair's running round; each sells an even share of what is left
+    mapping(uint32 => uint256) internal partsLeft;
 
     address internal alice = makeAddr("alice");
     address internal bob = makeAddr("bob");
@@ -143,7 +145,7 @@ contract Fork_SmartDCATest is Test {
             "setFeeRate(uint16)",
             "sweepToken(address,address)",
             "setFallbackRoute(uint32,address,bytes)",
-            "forceBuy(uint32,uint8)",
+            "forceBuy(uint32,uint256)",
             "setAllowedRouter(address,bool)",
             "setMaxOracleDeviation(uint16)"
         ];
@@ -201,8 +203,8 @@ contract Fork_SmartDCATest is Test {
 
     // ---------------------------------------------------------------- forceBuy
 
-    /// @dev Backend down (SwapHelper's signer replaced): the Guardian runs the round in 2 parts on the fixed
-    ///      USDT/BTCB 0.05% route, and each part clears the live oracle price less 0.5%
+    /// @dev Backend down (SwapHelper's signer replaced): the Guardian runs the round in 2 swaps on the fixed
+    ///      USDT/BTCB 0.05% route, and each swap clears the live oracle price less 0.5%
     function test_forceBuy_buysBtcbOnTheFixedRouteWithoutTheBackend() public onlyFork {
         uint256 planId = _create(alice, pairId, DEPOSIT, 2);
         vm.prank(SwapHelper(SWAP_HELPER).owner());
@@ -218,15 +220,19 @@ contract Fork_SmartDCATest is Test {
         vm.mockCall(ORACLE, abi.encodeCall(IOraclePrice.getPrice, (USDT)), abi.encode(usdtPrice));
         vm.mockCall(ORACLE, abi.encodeCall(IOraclePrice.getPrice, (BTCB)), abi.encode(btcbPrice));
 
-        dca.forceBuy(pairId, 2);
-        assertEq(_lastSettled(pairId), settledBefore, "not settled after part 1");
-        dca.forceBuy(pairId, 2);
-        assertEq(_lastSettled(pairId), settledBefore + 1, "settled after part 2");
+        // 0 starts the round and swaps nothing
+        dca.forceBuy(pairId, 0);
+        (, , uint256 stableNet, , , , , , , , ) = dca.rounds(pairId, settledBefore + 1);
+        uint256 half = stableNet / 2;
+        dca.forceBuy(pairId, half);
+        assertEq(_lastSettled(pairId), settledBefore, "not settled after swap 1");
+        dca.forceBuy(pairId, stableNet - half);
+        assertEq(_lastSettled(pairId), settledBefore + 1, "settled after swap 2");
 
-        (, , , , , uint256 stableNet, , uint256 assetBought, , , , , , ) = dca.rounds(pairId, settledBefore + 1);
+        (, , , , uint256 assetBought, , , , , , ) = dca.rounds(pairId, settledBefore + 1);
         uint256 oracleValue = (stableNet * usdtPrice) / btcbPrice;
         assertGe(assetBought, (oracleValue * 9_950) / 10_000, "at least the oracle floor");
-        assertEq(IERC20(USDT).allowance(address(dca), PCS_V3_ROUTER), 0, "approved only each part");
+        assertEq(IERC20(USDT).allowance(address(dca), PCS_V3_ROUTER), 0, "approved only each swap");
 
         vm.prank(alice);
         dca.withdrawBought(planId, type(uint256).max, false, alice);
@@ -239,12 +245,13 @@ contract Fork_SmartDCATest is Test {
         uint256 planId = _create(alice, pairId, DEPOSIT, 2);
         _toLock(pairId);
         vm.startPrank(keeper);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
+        partsLeft[pairId] = 1;
         uint256 quote = _quote(pairId);
         _execute(pairId);
         dca.settleRound(pairId);
         vm.stopPrank();
-        (, , , , , uint256 stableNet, , uint256 amountOut, , , , , , ) = dca.rounds(pairId, _lastSettled(pairId));
+        (, , uint256 stableNet, , uint256 amountOut, , , , , , ) = dca.rounds(pairId, _lastSettled(pairId));
 
         // Nothing traded between the quote and the swap, so the pool paid the quote, inside the 0.1% bound
         assertEq(dca.maxSlippageBps(), 10, "launch slippage");
@@ -269,7 +276,7 @@ contract Fork_SmartDCATest is Test {
         _runRound(pairId, 1);
 
         // The Hub paid interest over the month, and 10% of it went to the Reserve
-        (, , , uint16 rate, uint256 stableRedeemed, uint256 stableNet, , , , , , , , ) = dca.rounds(
+        (uint16 rate, uint256 stableRedeemed, uint256 stableNet, , , , , , , , ) = dca.rounds(
             pairId,
             _lastSettled(pairId)
         );
@@ -286,7 +293,9 @@ contract Fork_SmartDCATest is Test {
         _create(alice, pairId, DEPOSIT, 2);
         _toLock(pairId);
         vm.prank(keeper);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
+        partsLeft[pairId] = 1;
+        uint256 amountIn = _amountIn(pairId);
         uint256 staleQuote = _quote(pairId);
         bytes memory swapData = _swapData(pairId);
 
@@ -302,12 +311,12 @@ contract Fork_SmartDCATest is Test {
 
         vm.startPrank(keeper);
         vm.expectPartialRevert(ISmartDCA.SlippageExceeded.selector);
-        dca.swapRoundPart(pairId, staleQuote, swapData);
+        dca.swapRoundPart(pairId, amountIn, staleQuote, swapData);
         _execute(pairId);
         vm.stopPrank();
 
-        (, uint8 partsDone, , , , , , , , , , , , ) = dca.rounds(pairId, _lastSettled(pairId) + 1);
-        assertEq(partsDone, 1, "filled on the fresh quote");
+        (, , , uint256 stableLeft, , , , , , , ) = dca.rounds(pairId, _lastSettled(pairId) + 1);
+        assertEq(stableLeft, 0, "filled on the fresh quote");
     }
 
     /// @dev Someone pushes the pool far from the oracle before the keeper quotes: even a fresh quote on the moved
@@ -316,7 +325,8 @@ contract Fork_SmartDCATest is Test {
         _create(alice, pairId, DEPOSIT, 2);
         _toLock(pairId);
         vm.prank(keeper);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
+        partsLeft[pairId] = 1;
 
         address whale = makeAddr("whale");
         deal(USDT, whale, 20_000_000e18);
@@ -327,15 +337,16 @@ contract Fork_SmartDCATest is Test {
         );
         vm.stopPrank();
 
+        uint256 amountIn = _amountIn(pairId);
         uint256 freshQuote = _quote(pairId);
         bytes memory swapData = _swapData(pairId);
         vm.prank(keeper);
         vm.expectPartialRevert(ISmartDCA.QuoteBelowOracle.selector);
-        dca.swapRoundPart(pairId, freshQuote, swapData);
+        dca.swapRoundPart(pairId, amountIn, freshQuote, swapData);
 
         dca.setMaxOracleDeviation(10_000);
         vm.prank(keeper);
-        dca.swapRoundPart(pairId, freshQuote, swapData);
+        dca.swapRoundPart(pairId, amountIn, freshQuote, swapData);
     }
 
     /// @dev The route is in the swap data, so the backend can change it between parts with no governance call
@@ -344,7 +355,8 @@ contract Fork_SmartDCATest is Test {
         _toLock(pairId);
 
         vm.startPrank(keeper);
-        dca.startRound(pairId, 2);
+        dca.startRound(pairId);
+        partsLeft[pairId] = 2;
         _execute(pairId);
         vm.stopPrank();
 
@@ -369,15 +381,17 @@ contract Fork_SmartDCATest is Test {
         _toLock(pairId);
 
         vm.startPrank(keeper);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
+        partsLeft[pairId] = 1;
+        uint256 amountIn = _amountIn(pairId);
         uint256 quote = _quote(pairId);
         bytes memory swapData = _signedSwapData(pairId, 0xB0B);
         vm.expectRevert(SwapHelper.Unauthorized.selector);
-        dca.swapRoundPart(pairId, quote, swapData);
+        dca.swapRoundPart(pairId, amountIn, quote, swapData);
         vm.stopPrank();
 
-        (, uint8 partsDone, , , , , , , , , , , , ) = dca.rounds(pairId, _lastSettled(pairId) + 1);
-        assertEq(partsDone, 0, "nothing swapped");
+        (, , , uint256 stableLeft, , , , , , , ) = dca.rounds(pairId, _lastSettled(pairId) + 1);
+        assertEq(stableLeft, amountIn, "nothing swapped");
     }
 
     function test_hubCap_roundOver10MRevertsAtStartRound() public onlyFork {
@@ -391,7 +405,8 @@ contract Fork_SmartDCATest is Test {
         // The Hub's maxRedeem already includes the per-call cap, so its ERC4626 check is what reverts
         vm.expectRevert(bytes("ERC4626: redeem more than max"));
         vm.prank(keeper);
-        dca.startRound(pairId, 10);
+        dca.startRound(pairId);
+        partsLeft[pairId] = 10;
     }
 
     // ---------------------------------------------------------------- exits
@@ -585,45 +600,50 @@ contract Fork_SmartDCATest is Test {
     function _runRound(uint32 pid, uint8 parts) internal returns (uint256 stableNet, uint256 amountOut) {
         _toLock(pid);
         vm.startPrank(keeper);
-        dca.startRound(pid, parts);
+        dca.startRound(pid);
+        partsLeft[pid] = parts;
         for (uint8 i; i < parts; ++i) _execute(pid);
         dca.settleRound(pid);
         vm.stopPrank();
 
-        (, , , , , stableNet, , amountOut, , , , , , ) = dca.rounds(pid, _lastSettled(pid));
+        (, , stableNet, , amountOut, , , , , , ) = dca.rounds(pid, _lastSettled(pid));
     }
 
     function _lastSettled(uint32 pid) internal view returns (uint32 settled) {
         (, , , settled, , , , , ) = dca.pairs(pid);
     }
 
-    /// @dev Runs the pair's next part the way the keeper does: a fresh quote, then the signed swap
+    /// @dev Runs the pair's next swap the way the keeper does: picks the size, gets a fresh quote, then the signed
+    ///      swap
     function _execute(uint32 pid) internal {
+        uint256 amountIn = _amountIn(pid);
         uint256 quote = _quote(pid);
-        dca.swapRoundPart(pid, quote, _swapData(pid));
+        dca.swapRoundPart(pid, amountIn, quote, _swapData(pid));
+        --partsLeft[pid];
     }
 
-    /// @dev QuoterV2 quote for the pair's next part on its route
-    function _quote(uint32 pid) internal returns (uint256 amountOut) {
+    /// @dev Size of the pair's next swap: an even share of what is left over the swaps still planned
+    function _amountIn(uint32 pid) internal view returns (uint256) {
         (, , , uint32 settled, , , , , ) = dca.pairs(pid);
-        (uint8 partsTotal, uint8 partsDone, , , , , uint256 stableToSwap, , , , , , , ) = dca.rounds(pid, settled + 1);
-        (amountOut, , , ) = IPancakeQuoterV2(PCS_V3_QUOTER).quoteExactInput(
-            routeOf[pid],
-            stableToSwap / (partsTotal - partsDone)
-        );
+        (, , , uint256 stableToSwap, , , , , , , ) = dca.rounds(pid, settled + 1);
+        return stableToSwap / partsLeft[pid];
+    }
+
+    /// @dev QuoterV2 quote for the pair's next swap on its route
+    function _quote(uint32 pid) internal returns (uint256 amountOut) {
+        (amountOut, , , ) = IPancakeQuoterV2(PCS_V3_QUOTER).quoteExactInput(routeOf[pid], _amountIn(pid));
     }
 
     function _swapData(uint32 pid) internal view returns (bytes memory) {
         return _signedSwapData(pid, SIGNER_KEY);
     }
 
-    /// @dev What the backend sends for the pair's next part: SwapHelper approves the router, swaps exactly the
-    ///      part SmartDCA will send, and sweeps the asset (and any stable left) back to SmartDCA. Signed for
+    /// @dev What the backend sends for the pair's next swap: SwapHelper approves the router, swaps exactly the
+    ///      amount SmartDCA will send, and sweeps the asset (and any stable left) back to SmartDCA. Signed for
     ///      SmartDCA as the caller, with `key`.
     function _signedSwapData(uint32 pid, uint256 key) internal view returns (bytes memory) {
         (address stable, address asset, , uint32 settled, , , , , ) = dca.pairs(pid);
-        (uint8 partsTotal, uint8 partsDone, , , , , uint256 stableToSwap, , , , , , , ) = dca.rounds(pid, settled + 1);
-        uint256 amountIn = stableToSwap / (partsTotal - partsDone);
+        uint256 amountIn = _amountIn(pid);
 
         bytes[] memory calls = new bytes[](4);
         calls[0] = abi.encodeCall(SwapHelper.approveMax, (IERC20Upgradeable(stable), PCS_V3_ROUTER));
@@ -641,7 +661,7 @@ contract Fork_SmartDCATest is Test {
         calls[3] = abi.encodeCall(SwapHelper.sweep, (IERC20Upgradeable(asset), address(dca)));
 
         uint256 deadline = block.timestamp + 1 hours;
-        bytes32 salt = keccak256(abi.encode(pid, settled, partsDone, key, block.timestamp));
+        bytes32 salt = keccak256(abi.encode(pid, settled, amountIn, key, block.timestamp));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, _digest(calls, deadline, salt));
         return abi.encodeCall(SwapHelper.multicall, (calls, deadline, salt, abi.encodePacked(r, s, v)));
     }

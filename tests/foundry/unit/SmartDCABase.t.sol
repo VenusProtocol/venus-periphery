@@ -116,14 +116,30 @@ abstract contract SmartDCABase is Test {
         vm.stopPrank();
     }
 
-    /// @dev Warps to the pair's lock time and runs the whole round as the keeper
+    /// @dev Warps to the pair's lock time and runs the whole round as the keeper, in `parts` swaps of even size
     function _runRound(uint8 parts) internal {
         vm.warp(dca.nextLockTime(pairId));
         vm.startPrank(keeper);
-        dca.startRound(pairId, parts);
-        for (uint8 i; i < parts; ++i) dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.startRound(pairId);
+        for (uint8 i; i < parts; ++i) _swap(pairId, _part(pairId, parts - i));
         dca.settleRound(pairId);
         vm.stopPrank();
+    }
+
+    /// @dev Swaps `stableIn` of the pair's running round at any quote, from the current caller or prank
+    function _swap(uint32 pid, uint256 stableIn) internal {
+        dca.swapRoundPart(pid, stableIn, ANY_QUOTE, _swapData(pid));
+    }
+
+    /// @dev An even share of the stable the pair's running round has left, over `partsLeft` swaps
+    function _part(uint32 pid, uint256 partsLeft) internal view returns (uint256) {
+        return _stableLeft(pid) / partsLeft;
+    }
+
+    /// @dev Stable the pair's running round has left to swap
+    function _stableLeft(uint32 pid) internal view returns (uint256 left) {
+        (, , , uint32 settled, , , , , ) = dca.pairs(pid);
+        (, , , left, , , , , , , ) = dca.rounds(pid, settled + 1);
     }
 
     function _withdrawAll(address user, uint256 planId) internal returns (uint256 received) {
@@ -167,9 +183,6 @@ abstract contract SmartDCABase is Test {
 
     function _round(uint32 round) internal view returns (ISmartDCA.Round memory r) {
         (
-            r.partsTotal,
-            r.partsDone,
-            r.resplitUsed,
             r.feeRateBps,
             r.stableRedeemed,
             r.stableNet,
@@ -184,13 +197,10 @@ abstract contract SmartDCABase is Test {
         ) = dca.rounds(pairId, round);
     }
 
-    /// @dev The mock's quote for the pair's next part. Reads the chain, so build it before `vm.prank` or
+    /// @dev The mock's quote for selling `stableIn`. Reads the chain, so build it before `vm.prank` or
     ///      `vm.expectRevert`.
-    function _quote(uint32 pid) internal view returns (uint256) {
-        (, , , uint32 settled, , , , , ) = dca.pairs(pid);
-        ISmartDCA.Round memory r;
-        (r.partsTotal, r.partsDone, , , , , r.stableToSwap, , , , , , , ) = dca.rounds(pid, settled + 1);
-        return swapHelper.quote(r.stableToSwap / (r.partsTotal - r.partsDone));
+    function _quote(uint256 stableIn) internal view returns (uint256) {
+        return swapHelper.quote(stableIn);
     }
 
     /// @dev Swap call for the mock SwapHelper: sells what it was sent of the pair's stable for its asset. Makes no

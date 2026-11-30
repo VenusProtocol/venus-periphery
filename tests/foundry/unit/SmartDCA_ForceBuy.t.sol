@@ -27,36 +27,47 @@ contract SmartDCA_ForceBuyTest is SmartDCABase {
 
     function test_forceBuy_oneCallRunsTheWholeRound() public {
         vm.warp(FORCE_BUY_AT);
-        dca.forceBuy(pairId, 1);
+        dca.forceBuy(pairId, 100e18);
 
         assertEq(_pair().lastSettledRound, NOV);
-        assertEq(usdt.allowance(address(dca), address(router)), 0, "approved only the part");
+        assertEq(usdt.allowance(address(dca), address(router)), 0, "approved only the amount");
         assertApproxEqAbs(_withdrawAll(alice, planId), 1e15, 2e8, "100 USDT at 100,000");
     }
 
     function test_forceBuy_revertsUntil24HoursAfterTheStart() public {
         vm.warp(NOV_LOCK);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.RoundNotStarted.selector, FORCE_BUY_AT));
-        dca.forceBuy(pairId, 1);
+        dca.forceBuy(pairId, 100e18);
 
         vm.warp(FORCE_BUY_AT - 1);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.RoundNotStarted.selector, FORCE_BUY_AT));
-        dca.forceBuy(pairId, 1);
+        dca.forceBuy(pairId, 100e18);
 
         vm.warp(FORCE_BUY_AT);
-        dca.forceBuy(pairId, 1);
+        dca.forceBuy(pairId, 100e18);
         assertEq(_pair().lastSettledRound, NOV);
     }
 
-    function test_forceBuy_onePartPerCall() public {
+    /// @dev Each call sells the amount asked; the round settles on the call that sells the last of it
+    function test_forceBuy_sellsTheAmountAskedAndSettlesOnTheLast() public {
         vm.warp(FORCE_BUY_AT);
-        dca.forceBuy(pairId, 3);
-        dca.forceBuy(pairId, 3);
-        assertEq(_round(NOV).partsDone, 2);
-        assertEq(_pair().lastSettledRound, NOV - 1, "not settled before the last part");
+        dca.forceBuy(pairId, 30e18);
+        dca.forceBuy(pairId, 50e18);
+        assertEq(_round(NOV).stableToSwap, 20e18);
+        assertEq(_pair().lastSettledRound, NOV - 1, "not settled with stable left");
 
-        dca.forceBuy(pairId, 3);
+        dca.forceBuy(pairId, 20e18);
         assertEq(_pair().lastSettledRound, NOV);
+    }
+
+    /// @dev 0, or more than the round has left, reverts on a round with stable left
+    function test_forceBuy_revertsOnMoreThanTheStableLeft() public {
+        vm.warp(FORCE_BUY_AT);
+        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.ExceedsStableLeft.selector, 100e18 + 1, 100e18));
+        dca.forceBuy(pairId, 100e18 + 1);
+        dca.forceBuy(pairId, 60e18);
+        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.ExceedsStableLeft.selector, 60e18, 40e18));
+        dca.forceBuy(pairId, 60e18);
     }
 
     /// @dev Floor is the oracle value less 0.5%: 0.4% under passes, 0.6% under reverts
@@ -64,37 +75,36 @@ contract SmartDCA_ForceBuyTest is SmartDCABase {
         vm.warp(FORCE_BUY_AT);
         router.setRate(((1e18 / 100_000) * 994) / 1000);
         vm.expectPartialRevert(ISmartDCA.SlippageExceeded.selector);
-        dca.forceBuy(pairId, 1);
+        dca.forceBuy(pairId, 100e18);
 
         router.setRate(((1e18 / 100_000) * 996) / 1000);
-        dca.forceBuy(pairId, 1);
+        dca.forceBuy(pairId, 100e18);
         assertEq(_pair().lastSettledRound, NOV);
     }
 
-    /// @dev Keeper split the round in 2 and swapped one part; forceBuy finishes it and ignores its own `parts`
+    /// @dev The keeper sold 40 of the round; forceBuy sells the other 60 and settles
     function test_forceBuy_finishesARoundTheKeeperStarted() public {
         vm.warp(NOV_LOCK);
         vm.startPrank(keeper);
-        dca.startRound(pairId, 2);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.startRound(pairId);
+        dca.swapRoundPart(pairId, 40e18, ANY_QUOTE, _swapData(pairId));
         vm.stopPrank();
 
         vm.warp(FORCE_BUY_AT);
-        dca.forceBuy(pairId, 7);
-        assertEq(_round(NOV).partsTotal, 2);
+        dca.forceBuy(pairId, 60e18);
         assertEq(_pair().lastSettledRound, NOV);
     }
 
-    function test_forceBuy_onlySettlesWhenEveryPartIsSwapped() public {
+    function test_forceBuy_zeroOnlySettlesARoundWithNoStableLeft() public {
         vm.warp(NOV_LOCK);
         vm.startPrank(keeper);
-        dca.startRound(pairId, 1);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.startRound(pairId);
+        dca.swapRoundPart(pairId, 100e18, ANY_QUOTE, _swapData(pairId));
         vm.stopPrank();
 
         vm.warp(FORCE_BUY_AT);
         router.setRate(0); // a swap here would miss the floor and revert
-        dca.forceBuy(pairId, 1);
+        dca.forceBuy(pairId, 0);
         assertEq(_pair().lastSettledRound, NOV);
     }
 
@@ -106,21 +116,21 @@ contract SmartDCA_ForceBuyTest is SmartDCABase {
                 AccessControlledV8.Unauthorized.selector,
                 stranger,
                 address(dca),
-                "forceBuy(uint32,uint8)"
+                "forceBuy(uint32,uint256)"
             )
         );
-        dca.forceBuy(pairId, 1);
+        dca.forceBuy(pairId, 100e18);
 
         dca.setFallbackRoute(pairId, address(0), "");
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.NoFallbackRoute.selector, pairId));
-        dca.forceBuy(pairId, 1);
+        dca.forceBuy(pairId, 100e18);
     }
 
     function test_forceBuy_revertsWhilePaused() public {
         vm.warp(FORCE_BUY_AT);
         dca.pause();
         vm.expectRevert("Pausable: paused");
-        dca.forceBuy(pairId, 1);
+        dca.forceBuy(pairId, 100e18);
     }
 
     function test_setFallbackSlippage() public {
@@ -170,39 +180,11 @@ contract SmartDCA_ForceBuyTest is SmartDCABase {
         dca.setFallbackRoute(pairId, address(router), path);
     }
 
-    /// @dev A router that fills only part of the part reverts, so no stable is left behind unowed
+    /// @dev A router that fills only part of the amount reverts, so no stable is left behind unowed
     function test_forceBuy_revertsOnAPartialFill() public {
         router.setFillBps(9_960); // 99.6% would clear the 0.5% floor
         vm.warp(FORCE_BUY_AT);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.PartNotFullySwapped.selector, 100e18, 99.6e18));
-        dca.forceBuy(pairId, 1);
-    }
-
-    /// @dev On a round the keeper started in 50 parts, `parts = 1` cuts the parts left to 1 and finishes it
-    function test_forceBuy_cutsTheKeepersPartsLeft() public {
-        dca.setMaxParts(50);
-        vm.warp(NOV_LOCK);
-        vm.prank(keeper);
-        dca.startRound(pairId, 50);
-        vm.warp(FORCE_BUY_AT);
-        vm.expectEmit(address(dca));
-        emit ISmartDCA.RoundResplit(pairId, NOV, 0, 1);
-        dca.forceBuy(pairId, 1);
-        assertEq(_pair().lastSettledRound, NOV);
-    }
-
-    /// @dev A `parts` at or above the parts left, or 0, keeps the split
-    function test_forceBuy_higherOrZeroPartsKeepTheSplit() public {
-        vm.warp(NOV_LOCK);
-        vm.prank(keeper);
-        dca.startRound(pairId, 4);
-        vm.warp(FORCE_BUY_AT);
-        dca.forceBuy(pairId, 9);
-        assertEq(_round(NOV).partsTotal, 4, "9 is above the 4 left");
-        dca.forceBuy(pairId, 0);
-        assertEq(_round(NOV).partsTotal, 4, "0 keeps it");
-        dca.forceBuy(pairId, 2);
-        assertEq(_round(NOV).partsTotal, 4, "2 equals the 2 left");
-        assertEq(_round(NOV).partsDone, 3);
+        dca.forceBuy(pairId, 100e18);
     }
 }

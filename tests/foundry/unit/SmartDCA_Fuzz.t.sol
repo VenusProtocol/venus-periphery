@@ -57,10 +57,10 @@ contract SmartDCA_FuzzTest is SmartDCABase {
         assertEq(dca.getPlanIds(bob)[0], id);
     }
 
-    /// @notice For any split and round size, forceBuy settles on its last part and not before, and sells the
-    ///         whole round at the route's price
-    function testFuzz_forceBuy_settlesOnTheLastPart(uint8 parts, uint256 amount) public {
-        parts = uint8(bound(parts, 1, 10));
+    /// @notice For any number of swaps and round size, forceBuy settles on its last swap and not before, and sells
+    ///         the whole round at the route's price
+    function testFuzz_forceBuy_settlesOnTheLastSwap(uint8 swaps, uint256 amount) public {
+        swaps = uint8(bound(swaps, 1, 10));
         amount = bound(amount, 120e18, 1e24);
         MockPancakeV3Router router = new MockPancakeV3Router();
         router.setRate(1e18 / 100_000);
@@ -69,15 +69,16 @@ contract SmartDCA_FuzzTest is SmartDCABase {
         vm.warp(dca.nextLockTime(pairId) + dca.FALLBACK_DELAY());
         uint32 round = _pair().lastSettledRound + 1;
 
-        for (uint256 i = 1; i < parts; ++i) {
-            dca.forceBuy(pairId, parts);
-            assertEq(_pair().lastSettledRound, round - 1, "not settled before the last part");
+        // 0 starts the round and swaps nothing
+        dca.forceBuy(pairId, 0);
+        for (uint256 i; i < swaps; ++i) {
+            assertEq(_pair().lastSettledRound, round - 1, "not settled before the last swap");
+            dca.forceBuy(pairId, _round(round).stableToSwap / (swaps - i));
         }
-        dca.forceBuy(pairId, parts);
-        assertEq(_pair().lastSettledRound, round, "settled on the last part");
+        assertEq(_pair().lastSettledRound, round, "settled on the last swap");
         ISmartDCA.Round memory r = _round(round);
         assertEq(r.stableToSwap, 0, "whole round sold");
-        assertApproxEqAbs(r.assetBought, r.stableNet / 100_000, parts, "at the route's price");
+        assertApproxEqAbs(r.assetBought, r.stableNet / 100_000, swaps, "at the route's price");
     }
 
     function testFuzz_poolMatchesPlansAndEveryoneExits(uint256 seed_) public {
@@ -136,13 +137,23 @@ contract SmartDCA_FuzzTest is SmartDCABase {
         }
     }
 
-    /// @dev One keeper step of the pair's next round: start, swap a part, or settle
+    /// @dev One keeper step of the pair's next round: start, swap all or a third to a half of what is left, or settle
     function _roundStep(uint32 pid) internal {
         uint32 round = _pairOf(pid).lastSettledRound + 1;
-        (uint8 total, uint8 done, , , , , , , , , , , , ) = dca.rounds(pid, round);
-        if (total == 0) _call(keeper, abi.encodeCall(dca.startRound, (pid, uint8(1 + _rnd(3)))));
-        else if (done < total) _call(keeper, abi.encodeCall(dca.swapRoundPart, (pid, ANY_QUOTE, _swapData(pid))));
-        else _call(keeper, abi.encodeCall(dca.settleRound, (pid)));
+        (, uint256 redeemed, , uint256 left, , , , , , , ) = dca.rounds(pid, round);
+        if (redeemed == 0) _call(keeper, abi.encodeCall(dca.startRound, (pid)));
+        else if (left != 0) {
+            uint256 stableIn = _rnd(2) == 0 ? left : left / (2 + _rnd(2));
+            if (stableIn == 0) stableIn = left;
+            _call(keeper, abi.encodeCall(dca.swapRoundPart, (pid, stableIn, ANY_QUOTE, _swapData(pid))));
+        } else _call(keeper, abi.encodeCall(dca.settleRound, (pid)));
+    }
+
+    /// @dev One `forceBuy` of all or half of what the pair's round has left
+    function _forceBuyStep(uint32 pid) internal {
+        uint32 round = _pairOf(pid).lastSettledRound + 1;
+        (, , , uint256 left, , , , , , , ) = dca.rounds(pid, round);
+        _govCall(abi.encodeCall(dca.forceBuy, (pid, _rnd(2) == 0 ? left : left / 2)));
     }
 
     function _moveRates() internal {
@@ -272,7 +283,7 @@ contract SmartDCA_FuzzTest is SmartDCABase {
         dca.setMaxSlippage(100);
     }
 
-    /// @notice The random walk with `forceBuy`, resplit, transfer, pause, stable moves between two Hubs, sweeps of
+    /// @notice The random walk with `forceBuy`, transfer, pause, stable moves between two Hubs, sweeps of
     ///         every token, and jumps long enough to overrun. After every step the pair checks hold, both Hubs hold
     ///         exactly the shares the pairs track, and the plans' pending stable in a started round adds up to the
     ///         round's net. At the end every plan still exits.
@@ -285,8 +296,7 @@ contract SmartDCA_FuzzTest is SmartDCABase {
             uint256 pick = _rnd(14);
             uint32 pid = _rnd(2) == 0 ? pairId : ethPairId;
             if (pick < 8) _randomStep();
-            else if (pick == 8) _govCall(abi.encodeCall(dca.forceBuy, (pid, uint8(1 + _rnd(3)))));
-            else if (pick == 9) _call(keeper, abi.encodeCall(dca.resplitRound, (pid, uint8(1 + _rnd(4)))));
+            else if (pick <= 9) _forceBuyStep(pid);
             else if (pick == 10 && ids.length != 0) {
                 uint256 id = ids[_rnd(ids.length)];
                 _call(_plan(id).owner, abi.encodeCall(dca.transferPlan, (id, users[_rnd(4)])));
@@ -331,8 +341,8 @@ contract SmartDCA_FuzzTest is SmartDCABase {
     /// @dev In a started round, the plans' pending stable adds up to the round's net, less each plan's rounding
     function _checkPending(uint32 pid) internal view {
         uint32 round = _pairOf(pid).lastSettledRound + 1;
-        (uint8 total, , , , , uint256 net, , , , , , , , ) = dca.rounds(pid, round);
-        if (total == 0) return;
+        (, uint256 redeemed, uint256 net, , , , , , , , ) = dca.rounds(pid, round);
+        if (redeemed == 0) return;
         uint256 sum;
         uint256 n;
         for (uint256 i; i < ids.length; ++i) {
