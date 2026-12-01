@@ -365,9 +365,10 @@ function requireRoundEmpty(uint32 p, uint32 r) {
 }
 
 /// Only the next round can have started, and its record is empty until it does. Rounds after it are empty.
-/// Checked for the four rounds after it: one settle plus the empty rounds the unrolled loop can settle.
+/// Checked for the five rounds after it: `forceBuy` can settle two empty rounds, start and settle one, then settle
+/// two more empty rounds (the loop is unrolled twice).
 function requireLaterRoundsUnstarted(uint32 p) {
-    require lastSettled(p) < max_uint32 - 5;
+    require lastSettled(p) < max_uint32 - 6;
     uint32 next = require_uint32(lastSettled(p) + 1);
     if (roundStableRedeemed(p, next) == 0) {
         requireRoundEmpty(p, next);
@@ -376,6 +377,7 @@ function requireLaterRoundsUnstarted(uint32 p) {
     requireRoundEmpty(p, require_uint32(next + 2));
     requireRoundEmpty(p, require_uint32(next + 3));
     requireRoundEmpty(p, require_uint32(next + 4));
+    requireRoundEmpty(p, require_uint32(next + 5));
 }
 
 /// Up to two pairs (the loops are unrolled twice). They may share a stable and its Hub. Fee rates are in range,

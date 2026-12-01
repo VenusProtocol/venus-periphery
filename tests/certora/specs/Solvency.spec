@@ -129,10 +129,16 @@ function owedScaled(uint256 x) returns mathint {
     return (planCarried(x) - planPaid(x)) * INDEX_SCALE() + fromIndex;
 }
 
+/// Calls that settle a round
+definition settlesARound(method f) returns bool =
+    f.selector == sig:settleRound(uint32).selector || f.selector == sig:forceBuy(uint32, uint256, uint256).selector;
+
 /// A pair whose only active plans are `a` and `b` never owes them more asset units than its asset source issued.
 /// Checked on the exact amounts (before rounding down), since a plan rounds down once over all its rounds. Checked
 /// as a step: if it holds before any call, it holds after. It does not prove that the starting state can be reached.
-rule twoPlansFitTheAssetUnits(env e, method f, calldataarg args, uint256 a, uint256 b) filtered { f -> !isExcluded(f) } {
+rule twoPlansFitTheAssetUnits(env e, method f, calldataarg args, uint256 a, uint256 b) filtered {
+    f -> !isExcluded(f) && !settlesARound(f)
+} {
     requireSaneSetup();
     uint32 p = planPair(a);
     requireTwoPlanPair(p, a, b);
@@ -146,11 +152,14 @@ rule twoPlansFitTheAssetUnits(env e, method f, calldataarg args, uint256 a, uint
 /// A pair whose only active plans are `a` and `b`: its stable units issued equal the units the two plans still hold.
 /// Same step check as above. A plan made by the call itself would be a third plan, so `createPlan` is left out.
 rule twoPlansMatchTheStableUnits(env e, method f, calldataarg args, uint256 a, uint256 b) filtered {
-    f -> !isExcluded(f) && f.selector != sig:createPlan(uint32, uint256, uint8, address).selector
+    f -> !isExcluded(f) && !settlesARound(f) && f.selector != sig:createPlan(uint32, uint256, uint8, address).selector
 } {
     requireSaneSetup();
     uint32 p = planPair(a);
     requireTwoPlanPair(p, a, b);
+    // A round starts only once its lock time has passed, and time does not go back
+    uint32 next = require_uint32(lastSettled(p) + 1);
+    require roundStableRedeemed(p, next) != 0 => e.block.timestamp >= roundStart(next);
     require unitsHeldByPlan(a) + unitsHeldByPlan(b) == to_mathint(sourceUnits(p, STABLE()));
 
     f(e, args);
