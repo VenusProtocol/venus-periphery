@@ -155,7 +155,7 @@ contract SmartDCAHarness is SmartDCA {
     }
 
     function planPaid(uint256 planId) external view returns (uint256) {
-        return plans[planId].assetUnitsPaid;
+        return plans[planId].assetUnitsPaidOut;
     }
 
     function planCarried(uint256 planId) external view returns (uint256) {

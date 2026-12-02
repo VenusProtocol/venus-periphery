@@ -134,31 +134,31 @@ interface ISmartDCA {
      * @notice A plan. Round calls never write it; its progress is read from the pair and round records.
      * @dev A top up restarts the schedule: what was bought so far moves to `assetUnitsCarried`, and the `schedule`
      *      fields then describe only the buys still left. The plan's buys in total are
-     *      `buysBeforeSchedule + scheduleBuys`.
+     *      `buysCarried + scheduleBuys`.
      * @param owner Plan owner, the only account that can act on it
      * @param pairId Pair the plan buys on
      * @param status Stored status
      * @param scheduleBuys Buys in the current schedule
-     * @param buysBeforeSchedule Buys that settled before the current schedule started
+     * @param buysCarried Buys that settled before the current schedule started
      * @param scheduleFirstRound First round of the current schedule
      * @param scheduleStableUnits Stable units the plan held when the current schedule started
      * @param stableUnitsPerBuy Stable units sold in each buy, `scheduleStableUnits / scheduleBuys` rounded down
      * @param principalPerBuy Principal in each buy (PRD B)
      * @param assetUnitsCarried Asset units bought before the current schedule started
-     * @param assetUnitsPaid Asset units paid out by `withdrawBought`, `cancelPlan` and `claimPlan`
+     * @param assetUnitsPaidOut Asset units paid out by `withdrawBought`, `cancelPlan` and `claimPlan`
      */
     struct Plan {
         address owner;
         uint32 pairId;
         PlanStatus status;
         uint8 scheduleBuys;
-        uint8 buysBeforeSchedule;
+        uint8 buysCarried;
         uint32 scheduleFirstRound;
         uint256 scheduleStableUnits;
         uint256 stableUnitsPerBuy;
         uint256 principalPerBuy;
         uint256 assetUnitsCarried;
-        uint256 assetUnitsPaid;
+        uint256 assetUnitsPaidOut;
     }
 
     /**
@@ -171,7 +171,7 @@ interface ISmartDCA {
      * @param stableUnitsPerBuy Stable units sold in each buy
      * @param principalPerBuy Principal in each buy
      * @param buys Number of buys
-     * @param firstRound First round the plan buys in
+     * @param firstBuyRound First round the plan buys in
      */
     event PlanCreated(
         uint256 indexed planId,
@@ -182,7 +182,7 @@ interface ISmartDCA {
         uint256 stableUnitsPerBuy,
         uint256 principalPerBuy,
         uint8 buys,
-        uint32 firstRound
+        uint32 firstBuyRound
     );
 
     /**

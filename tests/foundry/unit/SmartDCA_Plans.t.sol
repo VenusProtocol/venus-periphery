@@ -84,7 +84,7 @@ contract SmartDCA_PlansTest is SmartDCABase {
         uint256 minted = 549_450_549_450_549_450_549_450_549; // 550 / 1.001, in 24-decimal units
         assertEq(p.scheduleFirstRound, DEC);
         assertEq(p.scheduleBuys, 11);
-        assertEq(p.buysBeforeSchedule, 1);
+        assertEq(p.buysCarried, 1);
         assertEq(p.scheduleStableUnits, 1100e24 + minted);
         assertEq(p.stableUnitsPerBuy, (1100e24 + minted) / 11);
         assertEq(p.principalPerBuy, 150e18);

@@ -162,13 +162,13 @@ abstract contract SmartDCABase is Test {
             p.pairId,
             p.status,
             p.scheduleBuys,
-            p.buysBeforeSchedule,
+            p.buysCarried,
             p.scheduleFirstRound,
             p.scheduleStableUnits,
             p.stableUnitsPerBuy,
             p.principalPerBuy,
             p.assetUnitsCarried,
-            p.assetUnitsPaid
+            p.assetUnitsPaidOut
         ) = dca.plans(planId);
     }
 

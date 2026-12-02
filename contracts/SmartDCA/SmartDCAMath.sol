@@ -96,31 +96,31 @@ library SmartDCAMath {
     /**
      * @notice Buys of a plan's schedule that have settled
      * @param lastSettledRound Pair's last settled round
-     * @param firstRound First round of the schedule
+     * @param firstBuyRound First round of the schedule
      * @param buys Buys in the schedule
      * @return Settled buys, at most `buys`
      */
-    function buysSettled(uint32 lastSettledRound, uint32 firstRound, uint8 buys) internal pure returns (uint8) {
-        if (lastSettledRound < firstRound) return 0;
-        uint256 settled = lastSettledRound - firstRound + 1;
+    function buysSettled(uint32 lastSettledRound, uint32 firstBuyRound, uint8 buys) internal pure returns (uint8) {
+        if (lastSettledRound < firstBuyRound) return 0;
+        uint256 settled = lastSettledRound - firstBuyRound + 1;
         return settled > buys ? buys : uint8(settled);
     }
 
     /**
      * @notice Whether a plan is in the pair's next round and that round's lock time has passed
      * @param nextRound Pair's next round, `lastSettledRound + 1`
-     * @param firstRound First round of the plan's schedule
+     * @param firstBuyRound First round of the plan's schedule
      * @param buys Buys in the schedule
      * @param nextRoundStarted Whether the next round's start time has passed
      * @return True while the plan's buy is in a locked round that has not settled
      */
     function inRunningRound(
         uint32 nextRound,
-        uint32 firstRound,
+        uint32 firstBuyRound,
         uint8 buys,
         bool nextRoundStarted
     ) internal pure returns (bool) {
-        return nextRoundStarted && nextRound >= firstRound && nextRound < firstRound + buys;
+        return nextRoundStarted && nextRound >= firstBuyRound && nextRound < firstBuyRound + buys;
     }
 
     /**

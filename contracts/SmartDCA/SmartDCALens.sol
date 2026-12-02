@@ -40,7 +40,7 @@ contract SmartDCALens {
      * @param owner Plan owner
      * @param pairId Pair the plan buys on
      * @param state Plan status
-     * @param firstRound First round the plan bought in, before any top up
+     * @param firstBuyRound First round the plan bought in, before any top up
      * @param lastRound Last round of the plan's schedule; for a cancelled plan, the round it would have ended in
      * @param inRunningRound True while the plan's buy is in a locked round that has not settled
      * @param totalBuys Buys in total, including those before a top up (PRD T)
@@ -68,7 +68,7 @@ contract SmartDCALens {
         address owner;
         uint32 pairId;
         PlanState state;
-        uint32 firstRound;
+        uint32 firstBuyRound;
         uint32 lastRound;
         bool inRunningRound;
         uint256 totalBuys;
@@ -154,24 +154,24 @@ contract SmartDCALens {
         ISmartDCA.Plan memory p = c.plan;
         v.owner = p.owner;
         v.pairId = p.pairId;
-        // A top up moves `scheduleFirstRound` and `buysBeforeSchedule` forward by the same count
-        v.firstRound = p.scheduleFirstRound - p.buysBeforeSchedule;
+        // A top up moves `scheduleFirstRound` and `buysCarried` forward by the same count
+        v.firstBuyRound = p.scheduleFirstRound - p.buysCarried;
         v.lastRound = p.scheduleFirstRound + p.scheduleBuys - 1;
-        v.totalBuys = p.buysBeforeSchedule + p.scheduleBuys;
+        v.totalBuys = p.buysCarried + p.scheduleBuys;
         v.principalPerBuy = p.principalPerBuy;
         v.state = _planState(p.status, c.buysSettled == p.scheduleBuys);
         if (p.status == ISmartDCA.PlanStatus.Claimed) v.buysSettled = v.totalBuys;
-        if (p.status == ISmartDCA.PlanStatus.Cancelled) v.buysSettled = p.buysBeforeSchedule;
+        if (p.status == ISmartDCA.PlanStatus.Cancelled) v.buysSettled = p.buysCarried;
         if (p.status != ISmartDCA.PlanStatus.Active) return v;
 
-        v.buysSettled = p.buysBeforeSchedule + c.buysSettled;
+        v.buysSettled = p.buysCarried + c.buysSettled;
         v.inRunningRound = SmartDCAMath.inRunningRound(
             c.nextRound,
             p.scheduleFirstRound,
             p.scheduleBuys,
             block.timestamp >= dca.roundStart(c.nextRound)
         );
-        v.assetUnits = p.assetUnitsCarried + _assetUnitsFromIndex(dca, p, c.buysSettled) - p.assetUnitsPaid;
+        v.assetUnits = p.assetUnitsCarried + _assetUnitsFromIndex(dca, p, c.buysSettled) - p.assetUnitsPaidOut;
         v.assetValue = _value(dca, p.pairId, ISmartDCA.Side.Asset, v.assetUnits);
 
         // Stable units still waiting; a plan in a started round has already sold that round's units
@@ -304,13 +304,13 @@ contract SmartDCALens {
             p.pairId,
             p.status,
             p.scheduleBuys,
-            p.buysBeforeSchedule,
+            p.buysCarried,
             p.scheduleFirstRound,
             p.scheduleStableUnits,
             p.stableUnitsPerBuy,
             p.principalPerBuy,
             p.assetUnitsCarried,
-            p.assetUnitsPaid
+            p.assetUnitsPaidOut
         ) = dca.plans(planId);
     }
 

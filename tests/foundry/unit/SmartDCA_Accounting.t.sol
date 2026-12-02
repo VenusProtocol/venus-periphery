@@ -18,7 +18,7 @@ contract SmartDCA_AccountingTest is SmartDCABase {
         ISmartDCA.Plan memory p = _plan(planId);
         (, , , , , , , , , uint256 iu0, ) = dca.rounds(pairId, p.scheduleFirstRound - 1);
         (, , , , , , , , , uint256 iu1, ) = dca.rounds(pairId, _pair().lastSettledRound);
-        return p.assetUnitsCarried + (p.stableUnitsPerBuy * (iu1 - iu0)) / 1e36 - p.assetUnitsPaid;
+        return p.assetUnitsCarried + (p.stableUnitsPerBuy * (iu1 - iu0)) / 1e36 - p.assetUnitsPaidOut;
     }
 
     // ----- units and shares -----

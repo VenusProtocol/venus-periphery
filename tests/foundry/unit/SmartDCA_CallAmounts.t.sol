@@ -92,14 +92,14 @@ contract SmartDCA_CallAmountsTest is SmartDCABase {
             uint256 value = (Math.mulDiv(owed, _assetShares(), _assetUnits()) * source.exchangeRate()) / 1e18;
             if (value < 2) break;
             uint256 ask = bound(asks[i], 1, value / 2);
-            uint256 paidBefore = _plan(planId).assetUnitsPaid;
+            uint256 paidBefore = _plan(planId).assetUnitsPaidOut;
             uint256 btcBefore = btcb.balanceOf(alice);
             uint256 vBefore = source.balanceOf(alice);
 
             vm.prank(alice);
             dca.withdrawBought(planId, ask, toCore, alice);
 
-            uint256 units = _plan(planId).assetUnitsPaid - paidBefore;
+            uint256 units = _plan(planId).assetUnitsPaidOut - paidBefore;
             assertLe(units, owed, "units over owed");
             unitsTaken += units;
             if (toCore) {
@@ -112,7 +112,7 @@ contract SmartDCA_CallAmountsTest is SmartDCABase {
         vm.prank(alice);
         dca.withdrawBought(planId, type(uint256).max, toCore, alice);
         assertEq(lens.getPlan(dca, planId).assetUnits, 0, "emptied");
-        assertEq(_plan(planId).assetUnitsPaid, owedStart, "paid exactly what was owed");
+        assertEq(_plan(planId).assetUnitsPaidOut, owedStart, "paid exactly what was owed");
         assertGe(owedStart, unitsTaken, "partials within owed");
     }
 
