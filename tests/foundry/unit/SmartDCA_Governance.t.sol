@@ -6,7 +6,7 @@ pragma solidity 0.8.28;
 import { AccessControlledV8 } from "@venusprotocol/governance-contracts/contracts/Governance/AccessControlledV8.sol";
 import { ISmartDCA } from "../../../contracts/SmartDCA/ISmartDCA.sol";
 import { MockERC20 } from "./mocks/MockERC20.sol";
-import { MockPancakeV3Router, MockVToken } from "./mocks/SmartDCAMocks.sol";
+import { MockSwapHelper, MockVToken, mockSwapData } from "./mocks/SmartDCAMocks.sol";
 import { SmartDCABase } from "./SmartDCABase.t.sol";
 
 /// @dev Settings changed while a round runs, sweeps and rewards, and who can call what. Alice's plan puts 100 USDT in
@@ -21,10 +21,11 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
         hub.setPricePerShare(1.01e18);
     }
 
-    function _start(uint8 parts) internal {
+    /// @dev Starts the November round: 101 USDT redeemed, 0.05 fee, 100.95 to swap
+    function _start() internal {
         vm.warp(NOV_LOCK);
         vm.prank(keeper);
-        dca.startRound(pairId, parts);
+        dca.startRound(pairId);
     }
 
     function _unauthorized(string memory signature) internal view returns (bytes memory) {
@@ -33,38 +34,22 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
 
     // ----- settings changed while a round runs -----
 
-    /// @dev Lowering `maxParts` below a running round's parts lets the round finish, and caps a resplit
-    function test_setMaxParts_loweredMidRound() public {
-        _start(10);
-        dca.setMaxParts(2);
-        vm.startPrank(keeper);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
-        vm.expectRevert(ISmartDCA.InvalidParts.selector);
-        dca.resplitRound(pairId, 3);
-        dca.resplitRound(pairId, 2);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
-        dca.settleRound(pairId);
-        vm.stopPrank();
-        assertEq(_pair().lastSettledRound, NOV);
-    }
-
     /// @dev A keeper removed mid round stops; another keeper finishes the same round
     function test_setKeeper_revokedMidRoundAnotherFinishes() public {
         address backup = makeAddr("backup");
         dca.setKeeper(backup, true);
-        _start(2);
+        _start();
         vm.prank(keeper);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.swapRoundPart(pairId, 50e18, ANY_QUOTE, _swapData(pairId));
         dca.setKeeper(keeper, false);
 
         bytes memory data = _swapData(pairId);
         vm.prank(keeper);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.NotRoundCaller.selector, keeper));
-        dca.swapRoundPart(pairId, ANY_QUOTE, data);
+        dca.swapRoundPart(pairId, 50.95e18, ANY_QUOTE, data);
 
         vm.startPrank(backup);
-        dca.swapRoundPart(pairId, ANY_QUOTE, data);
+        dca.swapRoundPart(pairId, 50.95e18, ANY_QUOTE, data);
         dca.settleRound(pairId);
         vm.stopPrank();
         assertEq(_pair().lastSettledRound, NOV);
@@ -80,19 +65,23 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
         assertEq(uint8(_plan(planId).status), uint8(ISmartDCA.PlanStatus.Cancelled));
     }
 
-    /// @dev Removing the fallback route mid round stops `forceBuy`; the keeper can still finish the round
-    function test_setFallbackRoute_removedMidRound() public {
-        MockPancakeV3Router router = new MockPancakeV3Router();
-        router.setRate(1e18 / 100_000);
-        dca.setFallbackRoute(pairId, address(router), abi.encodePacked(address(usdt), uint24(500), address(btcb)));
-        vm.warp(NOV_LOCK + 24 hours);
-        dca.forceBuy(pairId, 2);
-        dca.setFallbackRoute(pairId, address(0), "");
-        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.NoFallbackRoute.selector, pairId));
-        dca.forceBuy(pairId, 2);
+    /// @dev A pair paused mid round holds the round where it is; after the unpause the keeper finishes it
+    function test_setPairPaused_midRoundHoldsTheRound() public {
+        _start();
+        vm.prank(keeper);
+        dca.swapRoundPart(pairId, 50e18, ANY_QUOTE, _swapData(pairId));
+        dca.setPairPaused(pairId, true);
 
+        bytes memory data = _swapData(pairId);
         vm.startPrank(keeper);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        vm.expectRevert(ISmartDCA.PairPaused.selector);
+        dca.swapRoundPart(pairId, 50.95e18, ANY_QUOTE, data);
+        vm.stopPrank();
+        assertEq(_round(NOV).stableToSwap, 50.95e18);
+
+        dca.setPairPaused(pairId, false);
+        vm.startPrank(keeper);
+        dca.swapRoundPart(pairId, 50.95e18, ANY_QUOTE, data);
         dca.settleRound(pairId);
         vm.stopPrank();
         assertEq(_pair().lastSettledRound, NOV);
@@ -127,16 +116,37 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
 
     /// @dev A round's fee goes to the reserve set at `startRound`; later rounds pay the new one
     function test_setReserve_changedMidRound() public {
-        _start(1);
+        _start();
         address newReserve = makeAddr("newReserve");
         dca.setReserve(newReserve);
         vm.startPrank(keeper);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.swapRoundPart(pairId, 100.95e18, ANY_QUOTE, _swapData(pairId));
         dca.settleRound(pairId);
         vm.stopPrank();
         assertGt(usdt.balanceOf(reserve), 0);
         _runRound(1);
         assertGt(usdt.balanceOf(newReserve), 0);
+    }
+
+    /// @dev A SwapHelper changed mid round takes the round's next swap; the old one is left holding nothing
+    function test_setSwapHelper_changedMidRound() public {
+        _start();
+        vm.prank(keeper);
+        dca.swapRoundPart(pairId, 50e18, ANY_QUOTE, _swapData(pairId));
+
+        MockSwapHelper newHelper = new MockSwapHelper();
+        newHelper.setRate(1e18 / 100_000);
+        newHelper.setFeeBps(0);
+        dca.setSwapHelper(address(newHelper));
+        // The mock route's `genericCall` targets the SwapHelper itself
+        dca.setAllowedRouter(address(newHelper), true);
+        vm.startPrank(keeper);
+        vm.expectCall(address(newHelper), abi.encodeWithSelector(MockSwapHelper.multicall.selector));
+        dca.swapRoundPart(pairId, 50.95e18, ANY_QUOTE, mockSwapData(address(newHelper), pairId));
+        dca.settleRound(pairId);
+        vm.stopPrank();
+        assertEq(_pair().lastSettledRound, NOV);
+        assertEq(usdt.balanceOf(address(swapHelper)), 0, "old SwapHelper holds no stable");
     }
 
     // ----- sweep and rewards -----
@@ -156,9 +166,9 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
 
         vm.warp(NOV_LOCK);
         vm.startPrank(keeper);
-        dca.startRound(pairId, 2);
-        dca.startRound(ethPair, 3);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.startRound(pairId);
+        dca.startRound(ethPair);
+        dca.swapRoundPart(pairId, 50e18, ANY_QUOTE, _swapData(pairId));
         vm.stopPrank();
 
         usdt.mint(address(dca), 3e18);
@@ -166,9 +176,9 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
         assertEq(usdt.balanceOf(stranger), 3e18, "only the stray stable");
 
         vm.startPrank(keeper);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.swapRoundPart(pairId, 50.95e18, ANY_QUOTE, _swapData(pairId));
         dca.settleRound(pairId);
-        for (uint256 i; i < 3; ++i) dca.swapRoundPart(ethPair, ANY_QUOTE, _swapData(ethPair));
+        for (uint256 i; i < 3; ++i) _swap(ethPair, _part(ethPair, 3 - i));
         dca.settleRound(ethPair);
         vm.stopPrank();
         assertEq(usdt.balanceOf(address(dca)), 0, "both rounds sold all their stable");
@@ -186,7 +196,7 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
 
     // ----- access and pause -----
 
-    function test_acm_gatesAddPairAndTheFallbackSetters() public {
+    function test_acm_gatesAddPairPairPauseAndTheFallbackSetter() public {
         vm.startPrank(stranger);
         vm.expectRevert(_unauthorized("addPair(address,address,uint8,address,uint8,address)"));
         dca.addPair(
@@ -197,10 +207,10 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
             ISmartDCA.SourceKind.Core,
             address(vBTC)
         );
-        vm.expectRevert(_unauthorized("setFallbackRoute(uint32,address,bytes)"));
-        dca.setFallbackRoute(pairId, address(1), "");
-        vm.expectRevert(_unauthorized("setFallbackSlippage(uint16)"));
-        dca.setFallbackSlippage(10);
+        vm.expectRevert(_unauthorized("setPairPaused(uint32,bool)"));
+        dca.setPairPaused(pairId, true);
+        vm.expectRevert(_unauthorized("setForceBuyMaxDeviation(uint16)"));
+        dca.setForceBuyMaxDeviation(10);
         vm.stopPrank();
     }
 
@@ -269,11 +279,9 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
         bytes memory err = abi.encodeWithSelector(ISmartDCA.RoundNotStarted.selector, NOV_LOCK);
         vm.startPrank(keeper);
         vm.expectRevert(err);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
         vm.expectRevert(err);
-        dca.swapRoundPart(pairId, ANY_QUOTE, data);
-        vm.expectRevert(err);
-        dca.resplitRound(pairId, 1);
+        dca.swapRoundPart(pairId, 100e18, ANY_QUOTE, data);
         vm.expectRevert(err);
         dca.settleRound(pairId);
         vm.stopPrank();
@@ -285,6 +293,6 @@ contract SmartDCA_GovernanceTest is SmartDCABase {
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.UnknownPair.selector, 9));
         dca.createPlan(9, 100e18, 2, alice);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.UnknownPair.selector, 9));
-        dca.setFallbackRoute(9, address(1), "");
+        dca.setPairPaused(9, true);
     }
 }

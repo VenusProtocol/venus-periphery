@@ -78,6 +78,8 @@ interface ISmartDCA {
      * @param enabled False stops new plans and top ups; running plans keep buying
      * @param lastSettledRound Last round that settled. The pair's next round is `lastSettledRound + 1`.
      * @param lockEmittedRound Last round `RoundLocked` was emitted for
+     * @param paused True stops the pair's round calls, `forceBuy`, new plans and top ups; withdraw, cancel, claim
+     *        and transfer keep working
      * @param roundStableUnits Stable units the next round sells: the sum of `stableUnitsPerBuy` over its plans
      * @param roundPrincipal Principal of the next round: the sum of `principalPerBuy` over its plans
      * @param assetPerUnitIndex Asset units bought per stable unit sold, summed over every settled round, scaled 1e36
@@ -90,6 +92,7 @@ interface ISmartDCA {
         bool enabled;
         uint32 lastSettledRound;
         uint32 lockEmittedRound;
+        bool paused;
         uint256 roundStableUnits;
         uint256 roundPrincipal;
         uint256 assetPerUnitIndex;
@@ -98,11 +101,9 @@ interface ISmartDCA {
 
     /**
      * @notice One round of a pair
-     * @param partsTotal Parts the round is split into; 0 until `startRound`
-     * @param partsDone Parts swapped so far
-     * @param resplitUsed Whether `resplitRound` was called
      * @param feeRateBps Fee rate the round charged, in basis points; 0 when it redeemed no more than its principal
-     * @param stableRedeemed Stable amount `startRound` redeemed for the round's stable units
+     * @param stableRedeemed Stable amount `startRound` redeemed for the round's stable units; 0 until then, and
+     *        never 0 after, so it marks a started round
      * @param stableNet `stableRedeemed` less the fee: the stable amount the round swaps
      * @param stableToSwap Part of `stableNet` not swapped yet
      * @param assetBought Asset amount the swaps returned so far
@@ -116,9 +117,6 @@ interface ISmartDCA {
      * @param assetPerPrincipalIndexAfter `Pair.assetPerPrincipalIndex` once this round settled
      */
     struct Round {
-        uint8 partsTotal;
-        uint8 partsDone;
-        bool resplitUsed;
         uint16 feeRateBps;
         uint256 stableRedeemed;
         uint256 stableNet;
@@ -133,44 +131,34 @@ interface ISmartDCA {
     }
 
     /**
-     * @notice A pair's PancakeSwap V3 route for `forceBuy`, set by governance
-     * @param router PancakeSwap V3 SwapRouter; zero means the pair has no route and `forceBuy` reverts
-     * @param path Pools from the stable to the asset, packed as `stable, fee, asset` or with more hops
-     */
-    struct FallbackRoute {
-        address router;
-        bytes path;
-    }
-
-    /**
      * @notice A plan. Round calls never write it; its progress is read from the pair and round records.
      * @dev A top up restarts the schedule: what was bought so far moves to `assetUnitsCarried`, and the `schedule`
      *      fields then describe only the buys still left. The plan's buys in total are
-     *      `buysBeforeSchedule + scheduleBuys`.
+     *      `buysCarried + scheduleBuys`.
      * @param owner Plan owner, the only account that can act on it
      * @param pairId Pair the plan buys on
      * @param status Stored status
      * @param scheduleBuys Buys in the current schedule
-     * @param buysBeforeSchedule Buys that settled before the current schedule started
+     * @param buysCarried Buys that settled before the current schedule started
      * @param scheduleFirstRound First round of the current schedule
      * @param scheduleStableUnits Stable units the plan held when the current schedule started
      * @param stableUnitsPerBuy Stable units sold in each buy, `scheduleStableUnits / scheduleBuys` rounded down
      * @param principalPerBuy Principal in each buy (PRD B)
      * @param assetUnitsCarried Asset units bought before the current schedule started
-     * @param assetUnitsPaid Asset units paid out by `withdrawBought`, `cancelPlan` and `claimPlan`
+     * @param assetUnitsPaidOut Asset units paid out by `withdrawBought`, `cancelPlan` and `claimPlan`
      */
     struct Plan {
         address owner;
         uint32 pairId;
         PlanStatus status;
         uint8 scheduleBuys;
-        uint8 buysBeforeSchedule;
+        uint8 buysCarried;
         uint32 scheduleFirstRound;
         uint256 scheduleStableUnits;
         uint256 stableUnitsPerBuy;
         uint256 principalPerBuy;
         uint256 assetUnitsCarried;
-        uint256 assetUnitsPaid;
+        uint256 assetUnitsPaidOut;
     }
 
     /**
@@ -183,7 +171,7 @@ interface ISmartDCA {
      * @param stableUnitsPerBuy Stable units sold in each buy
      * @param principalPerBuy Principal in each buy
      * @param buys Number of buys
-     * @param firstRound First round the plan buys in
+     * @param firstBuyRound First round the plan buys in
      */
     event PlanCreated(
         uint256 indexed planId,
@@ -194,7 +182,7 @@ interface ISmartDCA {
         uint256 stableUnitsPerBuy,
         uint256 principalPerBuy,
         uint8 buys,
-        uint32 firstRound
+        uint32 firstBuyRound
     );
 
     /**
@@ -279,7 +267,6 @@ interface ISmartDCA {
      * @notice Emitted when a round redeems its stable and takes its fee
      * @param pairId The pair
      * @param round The round
-     * @param parts Parts the round is split into
      * @param roundStableUnits Stable units redeemed
      * @param stableRedeemed Stable amount received for them
      * @param roundPrincipal Principal of the round's plans; the fee is taken on `stableRedeemed` above it
@@ -289,7 +276,6 @@ interface ISmartDCA {
     event RoundStarted(
         uint32 indexed pairId,
         uint32 indexed round,
-        uint8 parts,
         uint256 roundStableUnits,
         uint256 stableRedeemed,
         uint256 roundPrincipal,
@@ -298,34 +284,23 @@ interface ISmartDCA {
     );
 
     /**
-     * @notice Emitted for each swapped part of a round
+     * @notice Emitted for each swap of a round, by the keeper or by `forceBuy`
      * @param pairId The pair
      * @param round The round
-     * @param part Number of the part, from 1
      * @param stableIn Stable amount sold
      * @param assetOut Asset amount received
      * @param quotedOut Asset amount the keeper's quote promised for `stableIn`, or in `forceBuy` its oracle value
      * @param minOut Least asset amount allowed: `quotedOut` less `maxSlippageBps`, or in `forceBuy` less
-     *        `fallbackSlippageBps`
+     *        `forceBuyMaxDeviationBps`, rounded up
      */
     event RoundPartSwapped(
         uint32 indexed pairId,
         uint32 indexed round,
-        uint8 part,
         uint256 stableIn,
         uint256 assetOut,
         uint256 quotedOut,
         uint256 minOut
     );
-
-    /**
-     * @notice Emitted when the parts left of a round are split again
-     * @param pairId The pair
-     * @param round The round
-     * @param partsDone Parts already swapped
-     * @param newParts Parts the rest is split into
-     */
-    event RoundResplit(uint32 indexed pairId, uint32 indexed round, uint8 partsDone, uint8 newParts);
 
     /**
      * @notice Emitted when a round settles. A round with nothing to buy settles with every amount 0.
@@ -387,6 +362,13 @@ interface ISmartDCA {
     event PairEnabledUpdated(uint32 indexed pairId, bool enabled);
 
     /**
+     * @notice Emitted when a pair is paused or unpaused
+     * @param pairId The pair
+     * @param paused True when the pair's round calls, `forceBuy`, new plans and top ups are stopped
+     */
+    event PairPausedUpdated(uint32 indexed pairId, bool paused);
+
+    /**
      * @notice Emitted when the yield source of one side of a pair is set
      * @param pairId The pair
      * @param side Stable or Asset
@@ -433,13 +415,6 @@ interface ISmartDCA {
     event MaxOracleDeviationUpdated(uint16 oldMaxOracleDeviationBps, uint16 newMaxOracleDeviationBps);
 
     /**
-     * @notice Emitted when the most parts one `startRound` or `resplitRound` call can split a round into changes
-     * @param oldMaxParts Previous value
-     * @param newMaxParts New value
-     */
-    event MaxPartsUpdated(uint8 oldMaxParts, uint8 newMaxParts);
-
-    /**
      * @notice Emitted when a stable's least amount per buy changes
      * @param stable The stable
      * @param oldAmount Previous minimum, in the stable's decimals
@@ -471,6 +446,13 @@ interface ISmartDCA {
     event ReserveUpdated(address oldReserve, address newReserve);
 
     /**
+     * @notice Emitted when the SwapHelper keeper swaps go through changes
+     * @param oldSwapHelper Previous SwapHelper
+     * @param newSwapHelper New SwapHelper
+     */
+    event SwapHelperUpdated(address oldSwapHelper, address newSwapHelper);
+
+    /**
      * @notice Emitted when tokens not owed to plans or rounds are swept
      * @param token The token
      * @param to Receiver
@@ -479,19 +461,11 @@ interface ISmartDCA {
     event TokenSwept(address indexed token, address indexed to, uint256 amount);
 
     /**
-     * @notice Emitted when a pair's `forceBuy` route is set
-     * @param pairId The pair
-     * @param router PancakeSwap V3 SwapRouter, zero to remove the route
-     * @param path Packed pool path from the stable to the asset
+     * @notice Emitted when `forceBuyMaxDeviationBps` changes
+     * @param oldMaxDeviationBps Previous value, in basis points
+     * @param newMaxDeviationBps New value, in basis points
      */
-    event FallbackRouteUpdated(uint32 indexed pairId, address router, bytes path);
-
-    /**
-     * @notice Emitted when the `forceBuy` slippage bound changes
-     * @param oldSlippageBps Previous bound, in basis points
-     * @param newSlippageBps New bound, in basis points
-     */
-    event FallbackSlippageUpdated(uint16 oldSlippageBps, uint16 newSlippageBps);
+    event ForceBuyMaxDeviationUpdated(uint16 oldMaxDeviationBps, uint16 newMaxDeviationBps);
 
     /**
      * @notice Emitted when a router is added to or removed from the keeper swap allowlist
@@ -515,6 +489,9 @@ interface ISmartDCA {
     /// @notice A plan was created or topped up on a disabled pair.
     error PairDisabled();
 
+    /// @notice A round call, `forceBuy`, a new plan or a top up was made on a paused pair.
+    error PairPaused();
+
     /// @notice A pair with this stable and asset already exists.
     error PairExists();
 
@@ -530,8 +507,7 @@ interface ISmartDCA {
     ///         other than SmartDCA.
     error SwapCallNotAllowed();
 
-    /// @notice The swap did not sell the whole part: in a keeper swap some of the stable came back to SmartDCA or
-    ///         stayed in SwapHelper; in `forceBuy` the router took less than the part.
+    /// @notice A keeper swap did not sell all of `stableIn`: some of it came back to SmartDCA or stayed in SwapHelper.
     error PartNotFullySwapped(uint256 stableIn, uint256 stableSpent);
 
     /// @notice The yield source is not a registered Hub, or not a listed Core vToken, of the token.
@@ -556,20 +532,14 @@ interface ISmartDCA {
     /// @notice The caller is not a keeper.
     error NotRoundCaller(address caller);
 
-    /// @notice The number of parts is 0 or above `maxParts`.
-    error InvalidParts();
+    /// @notice A swap or `forceBuy` asked to sell more stable than the round has left.
+    error ExceedsStableLeft(uint256 amount, uint256 stableLeft);
 
-    /// @notice Every part of the round is already swapped.
-    error NoPartsLeft();
+    /// @notice The round cannot settle while it has stable left to swap.
+    error StableLeft(uint256 stableLeft);
 
-    /// @notice The round cannot settle while it has parts left to swap.
-    error PartsLeft();
-
-    /// @notice The round was already resplit once.
-    error AlreadyResplit();
-
-    /// @notice The swap returned less than `minOut`: the keeper's quote less `maxSlippageBps` in a keeper swap, or the
-    ///         oracle value of the part less `fallbackSlippageBps` in `forceBuy`.
+    /// @notice Less asset arrived than `minOut`: the keeper's quote less `maxSlippageBps` in a keeper swap, or the
+    ///         oracle value of the stable taken less `forceBuyMaxDeviationBps` in `forceBuy`.
     error SlippageExceeded(uint256 assetOut, uint256 minOut);
 
     /// @notice A keeper swap's `minOut` is more than `maxOracleDeviationBps` below the oracle value of the part.
@@ -611,9 +581,6 @@ interface ISmartDCA {
     /// @notice A parameter is outside its allowed range.
     error InvalidParameter();
 
-    /// @notice `forceBuy` was called on a pair with no route.
-    error NoFallbackRoute(uint32 pairId);
-
     /**
      * @notice Deposits `amount` of the pair's stable and starts a plan of `buys` monthly buys, owned by `owner`.
      * @dev The caller pays and must first `approve` SmartDCA for `amount` of the stable; `owner` can be another
@@ -625,9 +592,10 @@ interface ISmartDCA {
      *      after it from the lock time on. During an overrun (a round still running past the next 15th) that is the
      *      round right after the running one, not the calendar month.
      *
-     *      Reverts if `owner` is the zero address, if the pair is unknown or disabled, if `buys` is outside `minBuys`
-     *      to `maxBuys`, or if the stable received is under `minAmountPerBuy` of the stable times `buys`. The stable
-     *      received is counted as a balance change, so for a token that charges a transfer fee it is below `amount`.
+     *      Reverts if `owner` is the zero address, if the pair is unknown, disabled or paused, if `buys` is outside
+     *      `minBuys` to `maxBuys`, or if the stable received is under `minAmountPerBuy` of the stable times `buys`. The
+     *      stable received is counted as a balance change, so for a token that charges a transfer fee it is below
+     *      `amount`.
      * @param pairId Pair to buy on
      * @param amount Stable amount to deposit, in the stable's decimals
      * @param buys Number of monthly buys
@@ -644,8 +612,8 @@ interface ISmartDCA {
      *      so far is kept aside, and the stable still waiting plus the new deposit is split evenly over the buys left.
      *
      *      Reverts if the plan is in a round past its lock time that has not settled, if every buy has settled, if
-     *      the pair is disabled, or if the stable received, counted as a balance change, is under `minAmountPerBuy`
-     *      times the buys left.
+     *      the pair is disabled or paused, or if the stable received, counted as a balance change, is under
+     *      `minAmountPerBuy` times the buys left.
      * @param planId The plan
      * @param amount Stable amount to add, in the stable's decimals
      * @custom:event Emits RoundSettled for each empty round it settles first, and PlanToppedUp.
@@ -720,73 +688,65 @@ interface ISmartDCA {
      *      with nothing done.
      *
      *      The fee is `feeRateBps` of what the round redeems above its principal, and the rate is fixed for the
-     *      round here. Reverts if the round already started, or if the redeem returns nothing.
+     *      round here. Reverts if the round already started, if the redeem returns nothing, or if the pair is paused.
      * @param pairId The pair
-     * @param parts Parts to split the swap into, 1 to `maxParts`
      * @custom:event Emits RoundSettled for each empty round it settles first, RoundLocked on the first call of a
      *      locked round, RoundFeeCollected when the fee is not zero, and RoundStarted.
      */
-    function startRound(uint32 pairId, uint8 parts) external;
+    function startRound(uint32 pairId) external;
 
     /**
-     * @notice Swaps the next part of the running round through SwapHelper.
-     * @dev Each part sells an even share of what is left, `stableToSwap / parts left`, so the last part sells the
-     *      rest. `quotedOut` less `maxSlippageBps` is the swap's `minOut`, and it may be at most
-     *      `maxOracleDeviationBps` below the oracle value of the part (`QuoteBelowOracle`). The swap must return at
-     *      least `minOut`, and the whole part must be sold:
+     * @notice Swaps `stableIn` of the running round's stable for the asset through SwapHelper.
+     * @dev The keeper picks the size of each swap and how many swaps a round takes; `stableIn` must be above 0 and
+     *      at most the round's `stableToSwap` (`ExceedsStableLeft`). `quotedOut` less `maxSlippageBps` is the swap's
+     *      `minOut`, and it may be at most `maxOracleDeviationBps` below the oracle value of `stableIn`
+     *      (`QuoteBelowOracle`). The swap must return at least `minOut`, and all of `stableIn` must be sold:
      *      no stable may come back to SmartDCA or stay in SwapHelper. Every `genericCall` target and `approveMax`
      *      spender in the multicall must be on `allowedRouters`, and every `sweep` must send the pair's stable or
-     *      asset to SmartDCA.
+     *      asset to SmartDCA. Reverts with `PairPaused` while the pair is paused.
      * @param pairId The pair
-     * @param quotedOut Fresh quote for this part's stable, in the asset's decimals, with pool fees already taken;
-     *        must not be 0
-     * @param swapData `SwapHelper.multicall` calldata built off chain for this part and signed for SmartDCA as the
-     *        caller. It must sell the part's stable and send the asset to SmartDCA.
+     * @param stableIn Stable amount to sell, in the stable's decimals
+     * @param quotedOut Fresh quote for `stableIn`, in the asset's decimals, with pool fees already taken; must not
+     *        be 0
+     * @param swapData `SwapHelper.multicall` calldata built off chain for `stableIn` and signed for SmartDCA as the
+     *        caller. It must sell `stableIn` and send the asset to SmartDCA.
      * @custom:event Emits RoundPartSwapped.
      */
-    function swapRoundPart(uint32 pairId, uint256 quotedOut, bytes calldata swapData) external;
+    function swapRoundPart(uint32 pairId, uint256 stableIn, uint256 quotedOut, bytes calldata swapData) external;
 
     /**
-     * @notice Splits the parts left of the running round into `parts` new parts. Allowed once per round.
-     * @param pairId The pair
-     * @param parts New number of parts left, 1 to `maxParts`
-     * @custom:event Emits RoundResplit.
-     */
-    function resplitRound(uint32 pairId, uint8 parts) external;
-
-    /**
-     * @notice Settles the running round once every part is swapped: supplies what it bought to the pair's asset
+     * @notice Settles the running round once all its stable is swapped: supplies what it bought to the pair's asset
      *         source and moves the pair's indexes, which credits every plan in the round.
      * @dev Reverts while the asset's source refuses the deposit (a Core supply cap or a mint pause); the keeper
      *      retries until it goes through. Rounds with nothing to buy that are already past their lock time are
-     *      settled right after.
+     *      settled right after. Reverts with `PairPaused` while the pair is paused.
      * @param pairId The pair
      * @custom:event Emits RoundSettled.
      */
     function settleRound(uint32 pairId) external;
 
     /**
-     * @notice Runs one part of the pair's round without the keeper or the backend: starts the round if needed, swaps
-     *         the next part on the pair's PancakeSwap V3 route, and settles the round after its last part.
+     * @notice Buys part or all of the pair's running round from the caller without the keeper or the backend: the
+     *         caller pays `assetIn` of the asset and takes `stableOut` of the round's stable. Starts the round if
+     *         needed, and settles it once no stable is left.
      * @dev Callable from `FALLBACK_DELAY` (24 h) after the round's start until it settles; before that it reverts with
-     *      `RoundNotStarted`, carrying the time it opens. For a crisis such as the keeper or the backend being down. The swap needs no signed route:
-     *      it approves only the part's stable, calls the router's `exactInput`, and reverts if the router took less
-     *      than the part or if the asset that arrived is below the oracle value of the part less
-     *      `fallbackSlippageBps`. `parts = 1` runs the whole round in one call; a large round can take more parts, sent
-     *      apart, so each one moves the pool less. The keeper can keep running the same round, since both share its
-     *      part count, and a round whose parts are all swapped only settles. The router is the PancakeSwap V3
-     *      SwapRouter, and `fallbackSlippageBps` starts at 0.5%.
+     *      `RoundNotStarted`, carrying the time it opens. For a crisis such as the keeper or the backend being down.
+     *      SmartDCA swaps nothing itself: how the caller gets the asset (its own funds, a flash loan) is up to it.
      *
-     *      On a round that has started, `parts` below the parts left cuts the parts left to `parts`; a higher value
-     *      or 0 keeps them. A round the keeper started in 50 parts finishes in one call with `parts = 1`, and calling
-     *      again with the same `parts` swaps the next part.
+     *      The caller must first `approve` SmartDCA for `assetIn` of the asset. The asset is pulled and counted as a
+     *      balance change, and must be at least the oracle value of `stableOut` less `forceBuyMaxDeviationBps`, rounded
+     *      up (`SlippageExceeded`); then `stableOut` is sent to the caller. `stableOut` must be at most the round's
+     *      `stableToSwap`. A round can be filled over several calls, and the keeper can keep swapping the same round
+     *      in between. `stableOut = 0` fills nothing: it starts the round if needed and settles it when no stable is
+     *      left. Reverts with `PairPaused` while the pair is paused.
      * @param pairId The pair
-     * @param parts Parts to split the round into, 1 to `maxParts`; on a started round, the most parts to leave
+     * @param stableOut Stable amount the caller takes, in the stable's decimals; 0 to only settle
+     * @param assetIn Asset amount the caller pays, in the asset's decimals
      * @custom:access Controlled by AccessControlManager (Guardian)
-     * @custom:event On the first part, the events of `startRound`. Then RoundResplit when it cuts the parts left,
-     *      RoundPartSwapped, and RoundSettled after the last part.
+     * @custom:event On the first call of a round, the events of `startRound`. Then RoundPartSwapped, and
+     *      RoundSettled once no stable is left.
      */
-    function forceBuy(uint32 pairId, uint8 parts) external;
+    function forceBuy(uint32 pairId, uint256 stableOut, uint256 assetIn) external;
 
     /**
      * @notice Settles the pair's rounds with nothing to buy, and emits `RoundLocked` once the next round is locked.
@@ -837,15 +797,8 @@ interface ISmartDCA {
     function setMaxOracleDeviation(uint16 newMaxOracleDeviationBps) external;
 
     /**
-     * @notice Sets the most parts one `startRound` or `resplitRound` call can split a round into.
-     * @param newMaxParts New value, 1 to `MAX_PARTS`
-     * @custom:access Controlled by AccessControlManager
-     * @custom:event Emits MaxPartsUpdated.
-     */
-    function setMaxParts(uint8 newMaxParts) external;
-
-    /**
-     * @notice Pauses every user and round call. Views, admin setters and `claimRewards` keep working.
+     * @notice Pauses every user and round call on every pair. Views, admin setters and `claimRewards` keep working.
+     *         To stop one pair only, use `setPairPaused`.
      * @custom:access Controlled by AccessControlManager
      * @custom:event Emits Paused.
      */
@@ -929,6 +882,20 @@ interface ISmartDCA {
     function setPairEnabled(uint32 pairId, bool enabled) external;
 
     /**
+     * @notice Pauses or unpauses one pair: stops its round calls, `forceBuy`, new plans and top ups. Other pairs keep
+     *         running.
+     * @dev Users of the pair can still withdraw, cancel, claim and transfer, and those calls still redeem from the
+     *      pair's yield sources; `pause` stops them too. A plan in a round past its lock time still cannot cancel
+     *      until that round settles (`PlanInRunningRound`), so it waits for the unpause. Rounds whose lock time passes
+     *      while paused run one after another once unpaused.
+     * @param pairId The pair
+     * @param paused_ True to pause, false to unpause
+     * @custom:access Controlled by AccessControlManager
+     * @custom:event Emits PairPausedUpdated.
+     */
+    function setPairPaused(uint32 pairId, bool paused_) external;
+
+    /**
      * @notice Unpauses user and round calls.
      * @custom:access Controlled by AccessControlManager
      * @custom:event Emits Unpaused.
@@ -947,24 +914,12 @@ interface ISmartDCA {
     function sweepToken(address token, address to) external;
 
     /**
-     * @notice Sets the route `forceBuy` swaps a pair on.
-     * @dev Not checked against the pair's tokens: a path that does not start with the stable cannot pull it, and one
-     *      that does not end with the asset adds nothing to SmartDCA's asset balance, so the swap reverts either way.
-     * @param pairId The pair
-     * @param router PancakeSwap V3 SwapRouter, zero to remove the route
-     * @param path Packed pool path from the stable to the asset, for example `abi.encodePacked(USDT, 500, BTCB)`
+     * @notice Sets how far below the oracle value of the stable it takes a `forceBuy` caller can pay.
+     * @param newMaxDeviationBps New value in basis points, up to `MAX_SLIPPAGE_BPS`
      * @custom:access Controlled by AccessControlManager
-     * @custom:event Emits FallbackRouteUpdated.
+     * @custom:event Emits ForceBuyMaxDeviationUpdated.
      */
-    function setFallbackRoute(uint32 pairId, address router, bytes calldata path) external;
-
-    /**
-     * @notice Sets how far below the oracle price a `forceBuy` swap can return.
-     * @param newSlippageBps New bound in basis points, up to `MAX_SLIPPAGE_BPS`
-     * @custom:access Controlled by AccessControlManager
-     * @custom:event Emits FallbackSlippageUpdated.
-     */
-    function setFallbackSlippage(uint16 newSlippageBps) external;
+    function setForceBuyMaxDeviation(uint16 newMaxDeviationBps) external;
 
     /**
      * @notice Adds or removes a router that keeper swaps may call or approve.
@@ -982,6 +937,16 @@ interface ISmartDCA {
      * @custom:event Emits ReserveUpdated.
      */
     function setReserve(address newReserve) external;
+
+    /**
+     * @notice Sets the SwapHelper keeper swaps go through.
+     * @dev Safe mid round: a keeper swap leaves no stable in SwapHelper, so nothing is held by the old one. Routes
+     *      are signed for one SwapHelper, so the keeper must quote for the new one from the next swap on.
+     * @param newSwapHelper New SwapHelper
+     * @custom:access Controlled by AccessControlManager
+     * @custom:event Emits SwapHelperUpdated.
+     */
+    function setSwapHelper(address newSwapHelper) external;
 
     /**
      * @notice Lock time of the round after the pair's last settled round.

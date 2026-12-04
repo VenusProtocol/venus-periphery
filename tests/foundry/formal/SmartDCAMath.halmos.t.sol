@@ -29,27 +29,27 @@ contract SmartDCAMathHalmos is Test {
     /// @dev Settled buys never exceed the schedule and count the settled rounds from the first
     function check_buysSettled_countsSettledRoundsUpToTheSchedule(
         uint32 lastSettled,
-        uint32 firstRound,
+        uint32 firstBuyRound,
         uint8 buys
     ) public pure {
-        vm.assume(firstRound >= 1 && firstRound <= MAX_ROUND && lastSettled <= MAX_ROUND * 2);
-        uint8 settled = SmartDCAMath.buysSettled(lastSettled, firstRound, buys);
+        vm.assume(firstBuyRound >= 1 && firstBuyRound <= MAX_ROUND && lastSettled <= MAX_ROUND * 2);
+        uint8 settled = SmartDCAMath.buysSettled(lastSettled, firstBuyRound, buys);
         assert(settled <= buys);
-        if (lastSettled < firstRound) assert(settled == 0);
-        else if (uint256(lastSettled) + 1 >= uint256(firstRound) + buys) assert(settled == buys);
-        else assert(settled == lastSettled - firstRound + 1);
+        if (lastSettled < firstBuyRound) assert(settled == 0);
+        else if (uint256(lastSettled) + 1 >= uint256(firstBuyRound) + buys) assert(settled == buys);
+        else assert(settled == lastSettled - firstBuyRound + 1);
     }
 
     /// @dev A plan is in the running round exactly when that round has started, is in its schedule and has not settled
     function check_inRunningRound_onlyWhileTheBuyIsLockedAndUnsettled(
         uint32 lastSettled,
-        uint32 firstRound,
+        uint32 firstBuyRound,
         uint8 buys,
         bool started
     ) public pure {
-        vm.assume(firstRound >= 1 && firstRound <= MAX_ROUND && lastSettled <= MAX_ROUND * 2);
-        bool running = SmartDCAMath.inRunningRound(lastSettled + 1, firstRound, buys, started);
-        uint8 settled = SmartDCAMath.buysSettled(lastSettled, firstRound, buys);
-        assert(running == (started && lastSettled + 1 >= firstRound && settled < buys));
+        vm.assume(firstBuyRound >= 1 && firstBuyRound <= MAX_ROUND && lastSettled <= MAX_ROUND * 2);
+        bool running = SmartDCAMath.inRunningRound(lastSettled + 1, firstBuyRound, buys, started);
+        uint8 settled = SmartDCAMath.buysSettled(lastSettled, firstBuyRound, buys);
+        assert(running == (started && lastSettled + 1 >= firstBuyRound && settled < buys));
     }
 }

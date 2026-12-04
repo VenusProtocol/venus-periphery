@@ -92,14 +92,14 @@ contract SmartDCA_CallAmountsTest is SmartDCABase {
             uint256 value = (Math.mulDiv(owed, _assetShares(), _assetUnits()) * source.exchangeRate()) / 1e18;
             if (value < 2) break;
             uint256 ask = bound(asks[i], 1, value / 2);
-            uint256 paidBefore = _plan(planId).assetUnitsPaid;
+            uint256 paidBefore = _plan(planId).assetUnitsPaidOut;
             uint256 btcBefore = btcb.balanceOf(alice);
             uint256 vBefore = source.balanceOf(alice);
 
             vm.prank(alice);
             dca.withdrawBought(planId, ask, toCore, alice);
 
-            uint256 units = _plan(planId).assetUnitsPaid - paidBefore;
+            uint256 units = _plan(planId).assetUnitsPaidOut - paidBefore;
             assertLe(units, owed, "units over owed");
             unitsTaken += units;
             if (toCore) {
@@ -112,7 +112,7 @@ contract SmartDCA_CallAmountsTest is SmartDCABase {
         vm.prank(alice);
         dca.withdrawBought(planId, type(uint256).max, toCore, alice);
         assertEq(lens.getPlan(dca, planId).assetUnits, 0, "emptied");
-        assertEq(_plan(planId).assetUnitsPaid, owedStart, "paid exactly what was owed");
+        assertEq(_plan(planId).assetUnitsPaidOut, owedStart, "paid exactly what was owed");
         assertGe(owedStart, unitsTaken, "partials within owed");
     }
 
@@ -163,14 +163,12 @@ contract SmartDCA_CallAmountsTest is SmartDCABase {
         uint256 a,
         uint256 b,
         uint256 priceBps,
-        uint16 feeBps,
-        uint8 parts
+        uint16 feeBps
     ) public {
         dca.setFeeRate(uint16(bound(feeBps, 0, 2_000)));
         _create(alice, bound(a, 120e18, 1e27), 12);
         _create(bob, bound(b, 60e18, 1e27), 6);
         hub.setPricePerShare((hub.pricePerShare() * bound(priceBps, 8_000, 15_000)) / BPS);
-        parts = uint8(bound(parts, 1, 10));
 
         ISmartDCA.Pair memory pair = _pair();
         (, , uint256 sharesHeld, uint256 unitsIssued) = dca.yieldSources(pairId, ISmartDCA.Side.Stable);
@@ -180,53 +178,49 @@ contract SmartDCA_CallAmountsTest is SmartDCABase {
 
         vm.warp(dca.nextLockTime(pairId));
         vm.prank(keeper);
-        dca.startRound(pairId, parts);
+        dca.startRound(pairId);
 
         ISmartDCA.Round memory r = _round(pair.lastSettledRound + 1);
         assertEq(r.stableRedeemed, redeemed, "redeemed");
         assertEq(r.stableNet + fee, r.stableRedeemed, "net plus fee");
         assertEq(r.feeRateBps, charged, "rate charged");
         assertEq(r.stableToSwap, r.stableNet, "all net to swap");
-        assertEq(r.partsTotal, parts, "parts");
         assertEq(usdt.balanceOf(reserve), fee, "fee to Reserve");
         assertEq(usdt.balanceOf(address(dca)), r.stableNet, "net held");
     }
 
-    /// @dev Each part sells an even share of what is left, the parts sum to the round's net, settle reverts until the
-    ///      last part, and no part runs after it. A resplit after `cut` parts changes only the count left.
-    function testFuzz_swapRoundPart_partsSumToTheNetAndSettleWaits(
-        uint8 parts,
-        uint8 cut,
-        uint8 resplit,
-        uint256 amount
-    ) public {
-        parts = uint8(bound(parts, 1, 10));
-        cut = uint8(bound(cut, 0, parts - 1));
-        resplit = uint8(bound(resplit, 0, 10));
+    /// @dev The keeper sells swaps of fuzzed sizes: each sells exactly the `stableIn` asked, they sum to the round's
+    ///      net, settle reverts while stable is left, and no swap can sell more than what is left
+    function testFuzz_swapRoundPart_swapsSumToTheNetAndSettleWaits(uint256 amount, uint256 seed) public {
         _create(alice, bound(amount, 120e18, 1e27), 12);
         vm.warp(dca.nextLockTime(pairId));
         uint32 round = _pair().lastSettledRound + 1;
         vm.startPrank(keeper);
-        dca.startRound(pairId, parts);
+        dca.startRound(pairId);
         uint256 net = _round(round).stableNet;
         uint256 sold;
 
-        for (uint256 done; ; ++done) {
-            if (done == cut && resplit != 0) dca.resplitRound(pairId, resplit);
-            ISmartDCA.Round memory r = _round(round);
-            if (r.partsDone == r.partsTotal) break;
-            vm.expectRevert(ISmartDCA.PartsLeft.selector);
+        for (uint256 i; i < 10; ++i) {
+            uint256 left = _round(round).stableToSwap;
+            if (left == 0) break;
+            vm.expectRevert(abi.encodeWithSelector(ISmartDCA.StableLeft.selector, left));
             dca.settleRound(pairId);
-            uint256 expectedIn = r.stableToSwap / (r.partsTotal - r.partsDone);
-            dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
-            assertEq(r.stableToSwap - _round(round).stableToSwap, expectedIn, "even share of what is left");
-            sold += expectedIn;
+            // The last of the 10 takes the rest
+            uint256 stableIn = i == 9 ? left : bound(uint256(keccak256(abi.encode(seed, i))), 1, left);
+            bytes memory data = _swapData(pairId);
+            if (stableIn < left) {
+                vm.expectRevert(abi.encodeWithSelector(ISmartDCA.ExceedsStableLeft.selector, left + 1, left));
+                dca.swapRoundPart(pairId, left + 1, ANY_QUOTE, data);
+            }
+            dca.swapRoundPart(pairId, stableIn, ANY_QUOTE, data);
+            assertEq(left - _round(round).stableToSwap, stableIn, "sold what was asked");
+            sold += stableIn;
         }
-        assertEq(sold, net, "parts sum to net");
+        assertEq(sold, net, "swaps sum to net");
         assertEq(_round(round).stableToSwap, 0, "nothing left");
-        bytes memory data = _swapData(pairId);
-        vm.expectRevert(ISmartDCA.NoPartsLeft.selector);
-        dca.swapRoundPart(pairId, ANY_QUOTE, data);
+        bytes memory last = _swapData(pairId);
+        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.ExceedsStableLeft.selector, 1, 0));
+        dca.swapRoundPart(pairId, 1, ANY_QUOTE, last);
         dca.settleRound(pairId);
         vm.stopPrank();
         assertEq(_pair().lastSettledRound, round, "settled");

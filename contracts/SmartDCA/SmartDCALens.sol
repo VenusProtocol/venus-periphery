@@ -40,7 +40,7 @@ contract SmartDCALens {
      * @param owner Plan owner
      * @param pairId Pair the plan buys on
      * @param state Plan status
-     * @param firstRound First round the plan bought in, before any top up
+     * @param firstBuyRound First round the plan bought in, before any top up
      * @param lastRound Last round of the plan's schedule; for a cancelled plan, the round it would have ended in
      * @param inRunningRound True while the plan's buy is in a locked round that has not settled
      * @param totalBuys Buys in total, including those before a top up (PRD T)
@@ -68,7 +68,7 @@ contract SmartDCALens {
         address owner;
         uint32 pairId;
         PlanState state;
-        uint32 firstRound;
+        uint32 firstBuyRound;
         uint32 lastRound;
         bool inRunningRound;
         uint256 totalBuys;
@@ -91,12 +91,11 @@ contract SmartDCALens {
      * @param stable Token sold
      * @param asset Token bought
      * @param enabled Whether new plans and top ups are allowed
+     * @param paused Whether the pair is paused on its own (see `setPairPaused`)
      * @param state Phase of the next round
      * @param round Next round, after skipping the empty rounds the next call would settle
      * @param lockTime Lock time of `round`
-     * @param parts Parts the round is split into; 0 before `startRound`
-     * @param partsDone Parts swapped
-     * @param resplitUsed Whether the round was resplit
+     * @param stableToSwap Stable the round has left to swap; 0 before `startRound`
      * @param roundStableUnits Stable units the round sells
      * @param roundStableValue Value of `roundStableUnits` in the stable
      */
@@ -104,12 +103,11 @@ contract SmartDCALens {
         address stable;
         address asset;
         bool enabled;
+        bool paused;
         PairState state;
         uint32 round;
         uint256 lockTime;
-        uint8 parts;
-        uint8 partsDone;
-        bool resplitUsed;
+        uint256 stableToSwap;
         uint256 roundStableUnits;
         uint256 roundStableValue;
     }
@@ -118,7 +116,6 @@ contract SmartDCALens {
     struct Config {
         uint16 feeRateBps;
         uint16 maxSlippageBps;
-        uint8 maxParts;
         uint8 minBuys;
         uint8 maxBuys;
         uint32 pairCount;
@@ -157,24 +154,24 @@ contract SmartDCALens {
         ISmartDCA.Plan memory p = c.plan;
         v.owner = p.owner;
         v.pairId = p.pairId;
-        // A top up moves `scheduleFirstRound` and `buysBeforeSchedule` forward by the same count
-        v.firstRound = p.scheduleFirstRound - p.buysBeforeSchedule;
+        // A top up moves `scheduleFirstRound` and `buysCarried` forward by the same count
+        v.firstBuyRound = p.scheduleFirstRound - p.buysCarried;
         v.lastRound = p.scheduleFirstRound + p.scheduleBuys - 1;
-        v.totalBuys = p.buysBeforeSchedule + p.scheduleBuys;
+        v.totalBuys = p.buysCarried + p.scheduleBuys;
         v.principalPerBuy = p.principalPerBuy;
         v.state = _planState(p.status, c.buysSettled == p.scheduleBuys);
         if (p.status == ISmartDCA.PlanStatus.Claimed) v.buysSettled = v.totalBuys;
-        if (p.status == ISmartDCA.PlanStatus.Cancelled) v.buysSettled = p.buysBeforeSchedule;
+        if (p.status == ISmartDCA.PlanStatus.Cancelled) v.buysSettled = p.buysCarried;
         if (p.status != ISmartDCA.PlanStatus.Active) return v;
 
-        v.buysSettled = p.buysBeforeSchedule + c.buysSettled;
+        v.buysSettled = p.buysCarried + c.buysSettled;
         v.inRunningRound = SmartDCAMath.inRunningRound(
             c.nextRound,
             p.scheduleFirstRound,
             p.scheduleBuys,
             block.timestamp >= dca.roundStart(c.nextRound)
         );
-        v.assetUnits = p.assetUnitsCarried + _assetUnitsFromIndex(dca, p, c.buysSettled) - p.assetUnitsPaid;
+        v.assetUnits = p.assetUnitsCarried + _assetUnitsFromIndex(dca, p, c.buysSettled) - p.assetUnitsPaidOut;
         v.assetValue = _value(dca, p.pairId, ISmartDCA.Side.Asset, v.assetUnits);
 
         // Stable units still waiting; a plan in a started round has already sold that round's units
@@ -182,7 +179,7 @@ contract SmartDCALens {
         uint256 buysLeft = p.scheduleBuys - c.buysSettled;
         if (v.inRunningRound) {
             ISmartDCA.Round memory r = _round(dca, p.pairId, c.nextRound);
-            if (r.partsTotal != 0) {
+            if (r.stableRedeemed != 0) {
                 v.stablePending = _pending(p, r, c.pair.roundStableUnits);
                 stableUnitsWaiting -= p.stableUnitsPerBuy;
                 buysLeft -= 1;
@@ -227,17 +224,16 @@ contract SmartDCALens {
         v.stable = pair.stable;
         v.asset = pair.asset;
         v.enabled = pair.enabled;
+        v.paused = pair.paused;
         v.round = round;
         v.lockTime = dca.roundStart(round);
-        v.parts = r.partsTotal;
-        v.partsDone = r.partsDone;
-        v.resplitUsed = r.resplitUsed;
+        v.stableToSwap = r.stableToSwap;
         v.roundStableUnits = roundStableUnits;
         // A started round has already redeemed its units, so show the stored amount
-        v.roundStableValue = r.partsTotal != 0
+        v.roundStableValue = r.stableRedeemed != 0
             ? r.stableRedeemed
             : _value(dca, pairId, ISmartDCA.Side.Stable, roundStableUnits);
-        if (r.partsTotal != 0) v.state = PairState.Executing;
+        if (r.stableRedeemed != 0) v.state = PairState.Executing;
         else if (block.timestamp >= v.lockTime) v.state = PairState.Locked;
     }
 
@@ -249,7 +245,6 @@ contract SmartDCALens {
     function getConfig(SmartDCA dca) external view returns (Config memory c) {
         c.feeRateBps = dca.feeRateBps();
         c.maxSlippageBps = dca.maxSlippageBps();
-        c.maxParts = dca.maxParts();
         c.minBuys = dca.minBuys();
         c.maxBuys = dca.maxBuys();
         c.pairCount = dca.pairCount();
@@ -309,13 +304,13 @@ contract SmartDCALens {
             p.pairId,
             p.status,
             p.scheduleBuys,
-            p.buysBeforeSchedule,
+            p.buysCarried,
             p.scheduleFirstRound,
             p.scheduleStableUnits,
             p.stableUnitsPerBuy,
             p.principalPerBuy,
             p.assetUnitsCarried,
-            p.assetUnitsPaid
+            p.assetUnitsPaidOut
         ) = dca.plans(planId);
     }
 
@@ -326,6 +321,7 @@ contract SmartDCALens {
             p.enabled,
             p.lastSettledRound,
             p.lockEmittedRound,
+            p.paused,
             p.roundStableUnits,
             p.roundPrincipal,
             p.assetPerUnitIndex,
@@ -335,9 +331,6 @@ contract SmartDCALens {
 
     function _round(SmartDCA dca, uint32 pairId, uint32 round) internal view returns (ISmartDCA.Round memory r) {
         (
-            r.partsTotal,
-            r.partsDone,
-            r.resplitUsed,
             r.feeRateBps,
             r.stableRedeemed,
             r.stableNet,

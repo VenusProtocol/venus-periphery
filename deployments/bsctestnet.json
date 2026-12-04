@@ -16799,7 +16799,7 @@
       ]
     },
     "SmartDCA": {
-      "address": "0xc039F3D5C111a7e6B1B9515CcFe6Ae4C564c4546",
+      "address": "0x55C571844021044F1E57d0D019e1d0A9541dc1e0",
       "abi": [
         {
           "anonymous": false,
@@ -16917,11 +16917,6 @@
           "type": "error"
         },
         {
-          "inputs": [],
-          "name": "AlreadyResplit",
-          "type": "error"
-        },
-        {
           "inputs": [
             {
               "internalType": "uint256",
@@ -16935,6 +16930,22 @@
             }
           ],
           "name": "DepositTooSmall",
+          "type": "error"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "uint256",
+              "name": "amount",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "stableLeft",
+              "type": "uint256"
+            }
+          ],
+          "name": "ExceedsStableLeft",
           "type": "error"
         },
         {
@@ -16964,11 +16975,6 @@
           "type": "error"
         },
         {
-          "inputs": [],
-          "name": "InvalidParts",
-          "type": "error"
-        },
-        {
           "inputs": [
             {
               "internalType": "address",
@@ -16977,22 +16983,6 @@
             }
           ],
           "name": "InvalidSource",
-          "type": "error"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "uint32",
-              "name": "pairId",
-              "type": "uint32"
-            }
-          ],
-          "name": "NoFallbackRoute",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "NoPartsLeft",
           "type": "error"
         },
         {
@@ -17038,6 +17028,11 @@
           "type": "error"
         },
         {
+          "inputs": [],
+          "name": "PairPaused",
+          "type": "error"
+        },
+        {
           "inputs": [
             {
               "internalType": "uint256",
@@ -17051,11 +17046,6 @@
             }
           ],
           "name": "PartNotFullySwapped",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "PartsLeft",
           "type": "error"
         },
         {
@@ -17167,6 +17157,17 @@
         {
           "inputs": [],
           "name": "SourceUnchanged",
+          "type": "error"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "uint256",
+              "name": "stableLeft",
+              "type": "uint256"
+            }
+          ],
+          "name": "StableLeft",
           "type": "error"
         },
         {
@@ -17345,50 +17346,6 @@
           "anonymous": false,
           "inputs": [
             {
-              "indexed": true,
-              "internalType": "uint32",
-              "name": "pairId",
-              "type": "uint32"
-            },
-            {
-              "indexed": false,
-              "internalType": "address",
-              "name": "router",
-              "type": "address"
-            },
-            {
-              "indexed": false,
-              "internalType": "bytes",
-              "name": "path",
-              "type": "bytes"
-            }
-          ],
-          "name": "FallbackRouteUpdated",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
-              "indexed": false,
-              "internalType": "uint16",
-              "name": "oldSlippageBps",
-              "type": "uint16"
-            },
-            {
-              "indexed": false,
-              "internalType": "uint16",
-              "name": "newSlippageBps",
-              "type": "uint16"
-            }
-          ],
-          "name": "FallbackSlippageUpdated",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
               "indexed": false,
               "internalType": "uint16",
               "name": "oldFeeRateBps",
@@ -17402,6 +17359,25 @@
             }
           ],
           "name": "FeeRateUpdated",
+          "type": "event"
+        },
+        {
+          "anonymous": false,
+          "inputs": [
+            {
+              "indexed": false,
+              "internalType": "uint16",
+              "name": "oldMaxDeviationBps",
+              "type": "uint16"
+            },
+            {
+              "indexed": false,
+              "internalType": "uint16",
+              "name": "newMaxDeviationBps",
+              "type": "uint16"
+            }
+          ],
+          "name": "ForceBuyMaxDeviationUpdated",
           "type": "event"
         },
         {
@@ -17472,25 +17448,6 @@
             }
           ],
           "name": "MaxOracleDeviationUpdated",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
-              "indexed": false,
-              "internalType": "uint8",
-              "name": "oldMaxParts",
-              "type": "uint8"
-            },
-            {
-              "indexed": false,
-              "internalType": "uint8",
-              "name": "newMaxParts",
-              "type": "uint8"
-            }
-          ],
-          "name": "MaxPartsUpdated",
           "type": "event"
         },
         {
@@ -17642,6 +17599,25 @@
           "anonymous": false,
           "inputs": [
             {
+              "indexed": true,
+              "internalType": "uint32",
+              "name": "pairId",
+              "type": "uint32"
+            },
+            {
+              "indexed": false,
+              "internalType": "bool",
+              "name": "paused",
+              "type": "bool"
+            }
+          ],
+          "name": "PairPausedUpdated",
+          "type": "event"
+        },
+        {
+          "anonymous": false,
+          "inputs": [
+            {
               "indexed": false,
               "internalType": "address",
               "name": "account",
@@ -17779,7 +17755,7 @@
             {
               "indexed": false,
               "internalType": "uint32",
-              "name": "firstRound",
+              "name": "firstBuyRound",
               "type": "uint32"
             }
           ],
@@ -17947,12 +17923,6 @@
             },
             {
               "indexed": false,
-              "internalType": "uint8",
-              "name": "part",
-              "type": "uint8"
-            },
-            {
-              "indexed": false,
               "internalType": "uint256",
               "name": "stableIn",
               "type": "uint256"
@@ -17977,37 +17947,6 @@
             }
           ],
           "name": "RoundPartSwapped",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
-              "indexed": true,
-              "internalType": "uint32",
-              "name": "pairId",
-              "type": "uint32"
-            },
-            {
-              "indexed": true,
-              "internalType": "uint32",
-              "name": "round",
-              "type": "uint32"
-            },
-            {
-              "indexed": false,
-              "internalType": "uint8",
-              "name": "partsDone",
-              "type": "uint8"
-            },
-            {
-              "indexed": false,
-              "internalType": "uint8",
-              "name": "newParts",
-              "type": "uint8"
-            }
-          ],
-          "name": "RoundResplit",
           "type": "event"
         },
         {
@@ -18082,12 +18021,6 @@
             },
             {
               "indexed": false,
-              "internalType": "uint8",
-              "name": "parts",
-              "type": "uint8"
-            },
-            {
-              "indexed": false,
               "internalType": "uint256",
               "name": "roundStableUnits",
               "type": "uint256"
@@ -18137,6 +18070,25 @@
             }
           ],
           "name": "RouterAllowlisted",
+          "type": "event"
+        },
+        {
+          "anonymous": false,
+          "inputs": [
+            {
+              "indexed": false,
+              "internalType": "address",
+              "name": "oldSwapHelper",
+              "type": "address"
+            },
+            {
+              "indexed": false,
+              "internalType": "address",
+              "name": "newSwapHelper",
+              "type": "address"
+            }
+          ],
+          "name": "SwapHelperUpdated",
           "type": "event"
         },
         {
@@ -18274,19 +18226,6 @@
         },
         {
           "inputs": [],
-          "name": "MAX_PARTS",
-          "outputs": [
-            {
-              "internalType": "uint8",
-              "name": "",
-              "type": "uint8"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [],
           "name": "MAX_SLIPPAGE_BPS",
           "outputs": [
             {
@@ -18304,19 +18243,6 @@
           "outputs": [
             {
               "internalType": "contract ResilientOracleInterface",
-              "name": "",
-              "type": "address"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [],
-          "name": "SWAP_HELPER",
-          "outputs": [
-            {
-              "internalType": "contract SwapHelper",
               "name": "",
               "type": "address"
             }
@@ -18514,43 +18440,6 @@
           "type": "function"
         },
         {
-          "inputs": [
-            {
-              "internalType": "uint32",
-              "name": "pairId",
-              "type": "uint32"
-            }
-          ],
-          "name": "fallbackRoutes",
-          "outputs": [
-            {
-              "internalType": "address",
-              "name": "router",
-              "type": "address"
-            },
-            {
-              "internalType": "bytes",
-              "name": "path",
-              "type": "bytes"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [],
-          "name": "fallbackSlippageBps",
-          "outputs": [
-            {
-              "internalType": "uint16",
-              "name": "",
-              "type": "uint16"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
           "inputs": [],
           "name": "feeRateBps",
           "outputs": [
@@ -18571,14 +18460,32 @@
               "type": "uint32"
             },
             {
-              "internalType": "uint8",
-              "name": "parts",
-              "type": "uint8"
+              "internalType": "uint256",
+              "name": "stableOut",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "assetIn",
+              "type": "uint256"
             }
           ],
           "name": "forceBuy",
           "outputs": [],
           "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [],
+          "name": "forceBuyMaxDeviationBps",
+          "outputs": [
+            {
+              "internalType": "uint16",
+              "name": "",
+              "type": "uint16"
+            }
+          ],
+          "stateMutability": "view",
           "type": "function"
         },
         {
@@ -18610,6 +18517,11 @@
             {
               "internalType": "address",
               "name": "reserve_",
+              "type": "address"
+            },
+            {
+              "internalType": "address",
+              "name": "swapHelper_",
               "type": "address"
             }
           ],
@@ -18684,19 +18596,6 @@
               "internalType": "uint16",
               "name": "",
               "type": "uint16"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [],
-          "name": "maxParts",
-          "outputs": [
-            {
-              "internalType": "uint8",
-              "name": "",
-              "type": "uint8"
             }
           ],
           "stateMutability": "view",
@@ -18852,6 +18751,11 @@
               "type": "uint32"
             },
             {
+              "internalType": "bool",
+              "name": "paused",
+              "type": "bool"
+            },
+            {
               "internalType": "uint256",
               "name": "roundStableUnits",
               "type": "uint256"
@@ -18940,7 +18844,7 @@
             },
             {
               "internalType": "uint8",
-              "name": "buysBeforeSchedule",
+              "name": "buysCarried",
               "type": "uint8"
             },
             {
@@ -18970,7 +18874,7 @@
             },
             {
               "internalType": "uint256",
-              "name": "assetUnitsPaid",
+              "name": "assetUnitsPaidOut",
               "type": "uint256"
             }
           ],
@@ -18995,24 +18899,6 @@
             }
           ],
           "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "uint32",
-              "name": "pairId",
-              "type": "uint32"
-            },
-            {
-              "internalType": "uint8",
-              "name": "parts",
-              "type": "uint8"
-            }
-          ],
-          "name": "resplitRound",
-          "outputs": [],
-          "stateMutability": "nonpayable",
           "type": "function"
         },
         {
@@ -19049,21 +18935,6 @@
           ],
           "name": "rounds",
           "outputs": [
-            {
-              "internalType": "uint8",
-              "name": "partsTotal",
-              "type": "uint8"
-            },
-            {
-              "internalType": "uint8",
-              "name": "partsDone",
-              "type": "uint8"
-            },
-            {
-              "internalType": "bool",
-              "name": "resplitUsed",
-              "type": "bool"
-            },
             {
               "internalType": "uint16",
               "name": "feeRateBps",
@@ -19175,48 +19046,25 @@
         {
           "inputs": [
             {
-              "internalType": "uint32",
-              "name": "pairId",
-              "type": "uint32"
-            },
-            {
-              "internalType": "address",
-              "name": "router",
-              "type": "address"
-            },
-            {
-              "internalType": "bytes",
-              "name": "path",
-              "type": "bytes"
-            }
-          ],
-          "name": "setFallbackRoute",
-          "outputs": [],
-          "stateMutability": "nonpayable",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "uint16",
-              "name": "newSlippageBps",
-              "type": "uint16"
-            }
-          ],
-          "name": "setFallbackSlippage",
-          "outputs": [],
-          "stateMutability": "nonpayable",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
               "internalType": "uint16",
               "name": "newFeeRateBps",
               "type": "uint16"
             }
           ],
           "name": "setFeeRate",
+          "outputs": [],
+          "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "uint16",
+              "name": "newMaxDeviationBps",
+              "type": "uint16"
+            }
+          ],
+          "name": "setForceBuyMaxDeviation",
           "outputs": [],
           "stateMutability": "nonpayable",
           "type": "function"
@@ -19261,19 +19109,6 @@
             }
           ],
           "name": "setMaxOracleDeviation",
-          "outputs": [],
-          "stateMutability": "nonpayable",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "uint8",
-              "name": "newMaxParts",
-              "type": "uint8"
-            }
-          ],
-          "name": "setMaxParts",
           "outputs": [],
           "stateMutability": "nonpayable",
           "type": "function"
@@ -19330,12 +19165,43 @@
         {
           "inputs": [
             {
+              "internalType": "uint32",
+              "name": "pairId",
+              "type": "uint32"
+            },
+            {
+              "internalType": "bool",
+              "name": "paused_",
+              "type": "bool"
+            }
+          ],
+          "name": "setPairPaused",
+          "outputs": [],
+          "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
               "internalType": "address",
               "name": "newReserve",
               "type": "address"
             }
           ],
           "name": "setReserve",
+          "outputs": [],
+          "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "newSwapHelper",
+              "type": "address"
+            }
+          ],
+          "name": "setSwapHelper",
           "outputs": [],
           "stateMutability": "nonpayable",
           "type": "function"
@@ -19387,11 +19253,6 @@
               "internalType": "uint32",
               "name": "pairId",
               "type": "uint32"
-            },
-            {
-              "internalType": "uint8",
-              "name": "parts",
-              "type": "uint8"
             }
           ],
           "name": "startRound",
@@ -19400,11 +19261,29 @@
           "type": "function"
         },
         {
+          "inputs": [],
+          "name": "swapHelper",
+          "outputs": [
+            {
+              "internalType": "contract SwapHelper",
+              "name": "",
+              "type": "address"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
           "inputs": [
             {
               "internalType": "uint32",
               "name": "pairId",
               "type": "uint32"
+            },
+            {
+              "internalType": "uint256",
+              "name": "stableIn",
+              "type": "uint256"
             },
             {
               "internalType": "uint256",
@@ -19600,7 +19479,7 @@
       ]
     },
     "SmartDCAAdminLib": {
-      "address": "0xBA6552f779Ae6E3a19F5336fBD4cC91658E87f32",
+      "address": "0x8af6E9510A148FA24946617218EA12B58e92EF16",
       "abi": [
         {
           "inputs": [
@@ -19729,31 +19608,6 @@
               "type": "uint32"
             },
             {
-              "indexed": false,
-              "internalType": "address",
-              "name": "router",
-              "type": "address"
-            },
-            {
-              "indexed": false,
-              "internalType": "bytes",
-              "name": "path",
-              "type": "bytes"
-            }
-          ],
-          "name": "FallbackRouteUpdated",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
-              "indexed": true,
-              "internalType": "uint32",
-              "name": "pairId",
-              "type": "uint32"
-            },
-            {
               "indexed": true,
               "internalType": "address",
               "name": "stable",
@@ -19815,7 +19669,7 @@
       ]
     },
     "SmartDCALens": {
-      "address": "0x792E9F4915e5EA0332E9Aa47B5105b484Ca812C7",
+      "address": "0xd6EdED2BA1D6825F61C82c411C59a6C3b9DCF2E3",
       "abi": [
         {
           "inputs": [
@@ -19838,11 +19692,6 @@
                   "internalType": "uint16",
                   "name": "maxSlippageBps",
                   "type": "uint16"
-                },
-                {
-                  "internalType": "uint8",
-                  "name": "maxParts",
-                  "type": "uint8"
                 },
                 {
                   "internalType": "uint8",
@@ -19911,6 +19760,11 @@
                   "type": "bool"
                 },
                 {
+                  "internalType": "bool",
+                  "name": "paused",
+                  "type": "bool"
+                },
+                {
                   "internalType": "enum SmartDCALens.PairState",
                   "name": "state",
                   "type": "uint8"
@@ -19926,19 +19780,9 @@
                   "type": "uint256"
                 },
                 {
-                  "internalType": "uint8",
-                  "name": "parts",
-                  "type": "uint8"
-                },
-                {
-                  "internalType": "uint8",
-                  "name": "partsDone",
-                  "type": "uint8"
-                },
-                {
-                  "internalType": "bool",
-                  "name": "resplitUsed",
-                  "type": "bool"
+                  "internalType": "uint256",
+                  "name": "stableToSwap",
+                  "type": "uint256"
                 },
                 {
                   "internalType": "uint256",
@@ -19993,7 +19837,7 @@
                 },
                 {
                   "internalType": "uint32",
-                  "name": "firstRound",
+                  "name": "firstBuyRound",
                   "type": "uint32"
                 },
                 {
@@ -20083,7 +19927,7 @@
       ]
     },
     "SmartDCA_Implementation": {
-      "address": "0x5e202d789726414AD82723F731a39A00e862D8a0",
+      "address": "0xD33Ca8Cdc2Ee6b99f3a83d5142233308eD5EC555",
       "abi": [
         {
           "inputs": [
@@ -20101,11 +19945,6 @@
               "internalType": "address",
               "name": "oracle",
               "type": "address"
-            },
-            {
-              "internalType": "address",
-              "name": "swapHelper",
-              "type": "address"
             }
           ],
           "stateMutability": "nonpayable",
@@ -20114,11 +19953,6 @@
         {
           "inputs": [],
           "name": "AboveHardCap",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "AlreadyResplit",
           "type": "error"
         },
         {
@@ -20135,6 +19969,22 @@
             }
           ],
           "name": "DepositTooSmall",
+          "type": "error"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "uint256",
+              "name": "amount",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "stableLeft",
+              "type": "uint256"
+            }
+          ],
+          "name": "ExceedsStableLeft",
           "type": "error"
         },
         {
@@ -20164,11 +20014,6 @@
           "type": "error"
         },
         {
-          "inputs": [],
-          "name": "InvalidParts",
-          "type": "error"
-        },
-        {
           "inputs": [
             {
               "internalType": "address",
@@ -20177,22 +20022,6 @@
             }
           ],
           "name": "InvalidSource",
-          "type": "error"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "uint32",
-              "name": "pairId",
-              "type": "uint32"
-            }
-          ],
-          "name": "NoFallbackRoute",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "NoPartsLeft",
           "type": "error"
         },
         {
@@ -20238,6 +20067,11 @@
           "type": "error"
         },
         {
+          "inputs": [],
+          "name": "PairPaused",
+          "type": "error"
+        },
+        {
           "inputs": [
             {
               "internalType": "uint256",
@@ -20251,11 +20085,6 @@
             }
           ],
           "name": "PartNotFullySwapped",
-          "type": "error"
-        },
-        {
-          "inputs": [],
-          "name": "PartsLeft",
           "type": "error"
         },
         {
@@ -20367,6 +20196,17 @@
         {
           "inputs": [],
           "name": "SourceUnchanged",
+          "type": "error"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "uint256",
+              "name": "stableLeft",
+              "type": "uint256"
+            }
+          ],
+          "name": "StableLeft",
           "type": "error"
         },
         {
@@ -20545,50 +20385,6 @@
           "anonymous": false,
           "inputs": [
             {
-              "indexed": true,
-              "internalType": "uint32",
-              "name": "pairId",
-              "type": "uint32"
-            },
-            {
-              "indexed": false,
-              "internalType": "address",
-              "name": "router",
-              "type": "address"
-            },
-            {
-              "indexed": false,
-              "internalType": "bytes",
-              "name": "path",
-              "type": "bytes"
-            }
-          ],
-          "name": "FallbackRouteUpdated",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
-              "indexed": false,
-              "internalType": "uint16",
-              "name": "oldSlippageBps",
-              "type": "uint16"
-            },
-            {
-              "indexed": false,
-              "internalType": "uint16",
-              "name": "newSlippageBps",
-              "type": "uint16"
-            }
-          ],
-          "name": "FallbackSlippageUpdated",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
               "indexed": false,
               "internalType": "uint16",
               "name": "oldFeeRateBps",
@@ -20602,6 +20398,25 @@
             }
           ],
           "name": "FeeRateUpdated",
+          "type": "event"
+        },
+        {
+          "anonymous": false,
+          "inputs": [
+            {
+              "indexed": false,
+              "internalType": "uint16",
+              "name": "oldMaxDeviationBps",
+              "type": "uint16"
+            },
+            {
+              "indexed": false,
+              "internalType": "uint16",
+              "name": "newMaxDeviationBps",
+              "type": "uint16"
+            }
+          ],
+          "name": "ForceBuyMaxDeviationUpdated",
           "type": "event"
         },
         {
@@ -20672,25 +20487,6 @@
             }
           ],
           "name": "MaxOracleDeviationUpdated",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
-              "indexed": false,
-              "internalType": "uint8",
-              "name": "oldMaxParts",
-              "type": "uint8"
-            },
-            {
-              "indexed": false,
-              "internalType": "uint8",
-              "name": "newMaxParts",
-              "type": "uint8"
-            }
-          ],
-          "name": "MaxPartsUpdated",
           "type": "event"
         },
         {
@@ -20842,6 +20638,25 @@
           "anonymous": false,
           "inputs": [
             {
+              "indexed": true,
+              "internalType": "uint32",
+              "name": "pairId",
+              "type": "uint32"
+            },
+            {
+              "indexed": false,
+              "internalType": "bool",
+              "name": "paused",
+              "type": "bool"
+            }
+          ],
+          "name": "PairPausedUpdated",
+          "type": "event"
+        },
+        {
+          "anonymous": false,
+          "inputs": [
+            {
               "indexed": false,
               "internalType": "address",
               "name": "account",
@@ -20979,7 +20794,7 @@
             {
               "indexed": false,
               "internalType": "uint32",
-              "name": "firstRound",
+              "name": "firstBuyRound",
               "type": "uint32"
             }
           ],
@@ -21147,12 +20962,6 @@
             },
             {
               "indexed": false,
-              "internalType": "uint8",
-              "name": "part",
-              "type": "uint8"
-            },
-            {
-              "indexed": false,
               "internalType": "uint256",
               "name": "stableIn",
               "type": "uint256"
@@ -21177,37 +20986,6 @@
             }
           ],
           "name": "RoundPartSwapped",
-          "type": "event"
-        },
-        {
-          "anonymous": false,
-          "inputs": [
-            {
-              "indexed": true,
-              "internalType": "uint32",
-              "name": "pairId",
-              "type": "uint32"
-            },
-            {
-              "indexed": true,
-              "internalType": "uint32",
-              "name": "round",
-              "type": "uint32"
-            },
-            {
-              "indexed": false,
-              "internalType": "uint8",
-              "name": "partsDone",
-              "type": "uint8"
-            },
-            {
-              "indexed": false,
-              "internalType": "uint8",
-              "name": "newParts",
-              "type": "uint8"
-            }
-          ],
-          "name": "RoundResplit",
           "type": "event"
         },
         {
@@ -21282,12 +21060,6 @@
             },
             {
               "indexed": false,
-              "internalType": "uint8",
-              "name": "parts",
-              "type": "uint8"
-            },
-            {
-              "indexed": false,
               "internalType": "uint256",
               "name": "roundStableUnits",
               "type": "uint256"
@@ -21337,6 +21109,25 @@
             }
           ],
           "name": "RouterAllowlisted",
+          "type": "event"
+        },
+        {
+          "anonymous": false,
+          "inputs": [
+            {
+              "indexed": false,
+              "internalType": "address",
+              "name": "oldSwapHelper",
+              "type": "address"
+            },
+            {
+              "indexed": false,
+              "internalType": "address",
+              "name": "newSwapHelper",
+              "type": "address"
+            }
+          ],
+          "name": "SwapHelperUpdated",
           "type": "event"
         },
         {
@@ -21474,19 +21265,6 @@
         },
         {
           "inputs": [],
-          "name": "MAX_PARTS",
-          "outputs": [
-            {
-              "internalType": "uint8",
-              "name": "",
-              "type": "uint8"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [],
           "name": "MAX_SLIPPAGE_BPS",
           "outputs": [
             {
@@ -21504,19 +21282,6 @@
           "outputs": [
             {
               "internalType": "contract ResilientOracleInterface",
-              "name": "",
-              "type": "address"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [],
-          "name": "SWAP_HELPER",
-          "outputs": [
-            {
-              "internalType": "contract SwapHelper",
               "name": "",
               "type": "address"
             }
@@ -21714,43 +21479,6 @@
           "type": "function"
         },
         {
-          "inputs": [
-            {
-              "internalType": "uint32",
-              "name": "pairId",
-              "type": "uint32"
-            }
-          ],
-          "name": "fallbackRoutes",
-          "outputs": [
-            {
-              "internalType": "address",
-              "name": "router",
-              "type": "address"
-            },
-            {
-              "internalType": "bytes",
-              "name": "path",
-              "type": "bytes"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [],
-          "name": "fallbackSlippageBps",
-          "outputs": [
-            {
-              "internalType": "uint16",
-              "name": "",
-              "type": "uint16"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
           "inputs": [],
           "name": "feeRateBps",
           "outputs": [
@@ -21771,14 +21499,32 @@
               "type": "uint32"
             },
             {
-              "internalType": "uint8",
-              "name": "parts",
-              "type": "uint8"
+              "internalType": "uint256",
+              "name": "stableOut",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "assetIn",
+              "type": "uint256"
             }
           ],
           "name": "forceBuy",
           "outputs": [],
           "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [],
+          "name": "forceBuyMaxDeviationBps",
+          "outputs": [
+            {
+              "internalType": "uint16",
+              "name": "",
+              "type": "uint16"
+            }
+          ],
+          "stateMutability": "view",
           "type": "function"
         },
         {
@@ -21810,6 +21556,11 @@
             {
               "internalType": "address",
               "name": "reserve_",
+              "type": "address"
+            },
+            {
+              "internalType": "address",
+              "name": "swapHelper_",
               "type": "address"
             }
           ],
@@ -21884,19 +21635,6 @@
               "internalType": "uint16",
               "name": "",
               "type": "uint16"
-            }
-          ],
-          "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [],
-          "name": "maxParts",
-          "outputs": [
-            {
-              "internalType": "uint8",
-              "name": "",
-              "type": "uint8"
             }
           ],
           "stateMutability": "view",
@@ -22052,6 +21790,11 @@
               "type": "uint32"
             },
             {
+              "internalType": "bool",
+              "name": "paused",
+              "type": "bool"
+            },
+            {
               "internalType": "uint256",
               "name": "roundStableUnits",
               "type": "uint256"
@@ -22140,7 +21883,7 @@
             },
             {
               "internalType": "uint8",
-              "name": "buysBeforeSchedule",
+              "name": "buysCarried",
               "type": "uint8"
             },
             {
@@ -22170,7 +21913,7 @@
             },
             {
               "internalType": "uint256",
-              "name": "assetUnitsPaid",
+              "name": "assetUnitsPaidOut",
               "type": "uint256"
             }
           ],
@@ -22195,24 +21938,6 @@
             }
           ],
           "stateMutability": "view",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "uint32",
-              "name": "pairId",
-              "type": "uint32"
-            },
-            {
-              "internalType": "uint8",
-              "name": "parts",
-              "type": "uint8"
-            }
-          ],
-          "name": "resplitRound",
-          "outputs": [],
-          "stateMutability": "nonpayable",
           "type": "function"
         },
         {
@@ -22249,21 +21974,6 @@
           ],
           "name": "rounds",
           "outputs": [
-            {
-              "internalType": "uint8",
-              "name": "partsTotal",
-              "type": "uint8"
-            },
-            {
-              "internalType": "uint8",
-              "name": "partsDone",
-              "type": "uint8"
-            },
-            {
-              "internalType": "bool",
-              "name": "resplitUsed",
-              "type": "bool"
-            },
             {
               "internalType": "uint16",
               "name": "feeRateBps",
@@ -22375,48 +22085,25 @@
         {
           "inputs": [
             {
-              "internalType": "uint32",
-              "name": "pairId",
-              "type": "uint32"
-            },
-            {
-              "internalType": "address",
-              "name": "router",
-              "type": "address"
-            },
-            {
-              "internalType": "bytes",
-              "name": "path",
-              "type": "bytes"
-            }
-          ],
-          "name": "setFallbackRoute",
-          "outputs": [],
-          "stateMutability": "nonpayable",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "uint16",
-              "name": "newSlippageBps",
-              "type": "uint16"
-            }
-          ],
-          "name": "setFallbackSlippage",
-          "outputs": [],
-          "stateMutability": "nonpayable",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
               "internalType": "uint16",
               "name": "newFeeRateBps",
               "type": "uint16"
             }
           ],
           "name": "setFeeRate",
+          "outputs": [],
+          "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "uint16",
+              "name": "newMaxDeviationBps",
+              "type": "uint16"
+            }
+          ],
+          "name": "setForceBuyMaxDeviation",
           "outputs": [],
           "stateMutability": "nonpayable",
           "type": "function"
@@ -22461,19 +22148,6 @@
             }
           ],
           "name": "setMaxOracleDeviation",
-          "outputs": [],
-          "stateMutability": "nonpayable",
-          "type": "function"
-        },
-        {
-          "inputs": [
-            {
-              "internalType": "uint8",
-              "name": "newMaxParts",
-              "type": "uint8"
-            }
-          ],
-          "name": "setMaxParts",
           "outputs": [],
           "stateMutability": "nonpayable",
           "type": "function"
@@ -22530,12 +22204,43 @@
         {
           "inputs": [
             {
+              "internalType": "uint32",
+              "name": "pairId",
+              "type": "uint32"
+            },
+            {
+              "internalType": "bool",
+              "name": "paused_",
+              "type": "bool"
+            }
+          ],
+          "name": "setPairPaused",
+          "outputs": [],
+          "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
               "internalType": "address",
               "name": "newReserve",
               "type": "address"
             }
           ],
           "name": "setReserve",
+          "outputs": [],
+          "stateMutability": "nonpayable",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "address",
+              "name": "newSwapHelper",
+              "type": "address"
+            }
+          ],
+          "name": "setSwapHelper",
           "outputs": [],
           "stateMutability": "nonpayable",
           "type": "function"
@@ -22587,11 +22292,6 @@
               "internalType": "uint32",
               "name": "pairId",
               "type": "uint32"
-            },
-            {
-              "internalType": "uint8",
-              "name": "parts",
-              "type": "uint8"
             }
           ],
           "name": "startRound",
@@ -22600,11 +22300,29 @@
           "type": "function"
         },
         {
+          "inputs": [],
+          "name": "swapHelper",
+          "outputs": [
+            {
+              "internalType": "contract SwapHelper",
+              "name": "",
+              "type": "address"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        },
+        {
           "inputs": [
             {
               "internalType": "uint32",
               "name": "pairId",
               "type": "uint32"
+            },
+            {
+              "internalType": "uint256",
+              "name": "stableIn",
+              "type": "uint256"
             },
             {
               "internalType": "uint256",
@@ -22779,7 +22497,7 @@
       ]
     },
     "SmartDCA_Proxy": {
-      "address": "0xc039F3D5C111a7e6B1B9515CcFe6Ae4C564c4546",
+      "address": "0x55C571844021044F1E57d0D019e1d0A9541dc1e0",
       "abi": [
         {
           "inputs": [

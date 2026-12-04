@@ -11,7 +11,7 @@ import { ISmartDCA } from "../../../contracts/SmartDCA/ISmartDCA.sol";
 import { SmartDCALens } from "../../../contracts/SmartDCA/SmartDCALens.sol";
 import { SmartDCAMath } from "../../../contracts/SmartDCA/SmartDCAMath.sol";
 import { MockERC20 } from "./mocks/MockERC20.sol";
-import { MockHub, MockPancakeV3Router, MockVToken, mockSwapData } from "./mocks/SmartDCAMocks.sol";
+import { MockHub, MockVToken, mockSwapData } from "./mocks/SmartDCAMocks.sol";
 import { SmartDCABase } from "./SmartDCABase.t.sol";
 
 /**
@@ -49,7 +49,7 @@ contract SmartDCAHandler is Test {
     uint256 public forceBuys;
     uint256 public buysStarted;
     uint256 public orders;
-    uint256 public resplits;
+    uint256 public pairPauses;
     uint256 public settles;
 
     constructor(
@@ -129,7 +129,8 @@ contract SmartDCAHandler is Test {
 
     // ----- keeper -----
 
-    /// @notice Up to `steps` steps of the pair's next round: start it, swap one part each, settle it. Moves time
+    /// @notice Up to `steps` steps of the pair's next round: start it, swap all or a half or third of what is left
+    ///         each, settle it. Moves time
     ///         to the round's lock time first, else most calls land before the lock and revert. Several steps
     ///         per call so enough rounds settle for plans to mature; one step leaves a round half done for the
     ///         other actions.
@@ -144,13 +145,15 @@ contract SmartDCAHandler is Test {
         for (uint256 i; i < steps; ++i) {
             ISmartDCA.Round memory r = _round(pid);
             bool ok;
-            if (r.partsTotal == 0) {
-                (ok, ) = _call(KEEPER, abi.encodeCall(DCA.startRound, (pid, uint8(bound(parts, 1, 3)))));
+            if (r.stableRedeemed == 0) {
+                (ok, ) = _call(KEEPER, abi.encodeCall(DCA.startRound, (pid)));
                 // An empty round settles inside `startRound` and starts nothing
-                if (!ok || _round(pid).partsTotal == 0) return;
+                if (!ok || _round(pid).stableRedeemed == 0) return;
                 ++buysStarted;
-            } else if (r.partsDone < r.partsTotal) {
-                (ok, ) = _call(KEEPER, abi.encodeCall(DCA.swapRoundPart, (pid, 1, _swapData(pid))));
+            } else if (r.stableToSwap != 0) {
+                uint256 stableIn = r.stableToSwap / bound(parts, 1, 3);
+                if (stableIn == 0) stableIn = r.stableToSwap;
+                (ok, ) = _call(KEEPER, abi.encodeCall(DCA.swapRoundPart, (pid, stableIn, 1, _swapData(pid))));
                 if (!ok) return;
                 ++orders;
             } else {
@@ -162,7 +165,8 @@ contract SmartDCAHandler is Test {
         }
     }
 
-    /// @notice One `forceBuy` step on the pair, as the Guardian; mixes with the keeper's `roundStep` on the same round
+    /// @notice One `forceBuy` fill of all or a half or third of what the round has left, as the Guardian, paying the
+    ///         oracle value rounded up; mixes with the keeper's `roundStep` on the same round
     function forceBuy(uint256 pairSeed, uint256 parts) external {
         uint32 pid = pairIds[pairSeed % 2];
         uint256 start = DCA.nextLockTime(pid) + DCA.FALLBACK_DELAY();
@@ -170,16 +174,20 @@ contract SmartDCAHandler is Test {
             time = start;
             vm.warp(time);
         }
-        (bool ok, ) = _call(address(this), abi.encodeCall(DCA.forceBuy, (pid, uint8(bound(parts, 1, 3)))));
+        uint256 stableOut = _round(pid).stableToSwap / bound(parts, 1, 3);
+        // Both assets are priced like BTCB at 100,000 USDT
+        uint256 assetIn = stableOut / 100_000 + 1;
+        (, address asset, , , , , , , , ) = DCA.pairs(pid);
+        MockERC20(asset).mint(address(this), assetIn);
+        MockERC20(asset).approve(address(DCA), assetIn);
+        (bool ok, ) = _call(address(this), abi.encodeCall(DCA.forceBuy, (pid, stableOut, assetIn)));
         if (ok) ++forceBuys;
     }
 
-    function resplitRound(uint256 pairSeed, uint256 parts) external {
-        (bool ok, ) = _call(
-            KEEPER,
-            abi.encodeCall(DCA.resplitRound, (pairIds[pairSeed % 2], uint8(bound(parts, 1, 3))))
-        );
-        if (ok) ++resplits;
+    /// @notice Pauses or unpauses one pair, as the Guardian
+    function setPairPaused(uint256 pairSeed, bool paused) external {
+        (bool ok, ) = _call(address(this), abi.encodeCall(DCA.setPairPaused, (pairIds[pairSeed % 2], paused)));
+        if (ok) ++pairPauses;
     }
 
     // ----- market and admin -----
@@ -229,12 +237,12 @@ contract SmartDCAHandler is Test {
     }
 
     function _swapData(uint32 pid) internal view returns (bytes memory) {
-        return mockSwapData(address(DCA.SWAP_HELPER()), pid);
+        return mockSwapData(address(DCA.swapHelper()), pid);
     }
 
     function _round(uint32 pid) internal view returns (ISmartDCA.Round memory r) {
-        (, , , uint32 lastSettledRound, , , , , ) = DCA.pairs(pid);
-        (r.partsTotal, r.partsDone, , , , , , , , , , , , ) = DCA.rounds(pid, lastSettledRound + 1);
+        (, , , uint32 lastSettledRound, , , , , , ) = DCA.pairs(pid);
+        (, r.stableRedeemed, , r.stableToSwap, , , , , , , ) = DCA.rounds(pid, lastSettledRound + 1);
     }
 }
 
@@ -284,12 +292,6 @@ contract SmartDCA_InvariantsTest is SmartDCABase {
         acm.setAllowAll(address(handler), true);
         targetContract(address(handler));
 
-        // `forceBuy` swaps on a mock V3 router at the same rate as the mock SwapHelper
-        MockPancakeV3Router router = new MockPancakeV3Router();
-        router.setRate(1e18 / 100_000);
-        dca.setFallbackRoute(pairId, address(router), abi.encodePacked(address(usdt), uint24(500), address(btcb)));
-        dca.setFallbackRoute(ethPairId, address(router), abi.encodePacked(address(usdt), uint24(500), address(eth)));
-
         bytes4[] memory actions = new bytes4[](12);
         actions[0] = SmartDCAHandler.createPlan.selector;
         actions[1] = SmartDCAHandler.topUpPlan.selector;
@@ -297,7 +299,7 @@ contract SmartDCA_InvariantsTest is SmartDCABase {
         actions[3] = SmartDCAHandler.cancelPlan.selector;
         actions[4] = SmartDCAHandler.claimPlan.selector;
         actions[5] = SmartDCAHandler.roundStep.selector;
-        actions[6] = SmartDCAHandler.resplitRound.selector;
+        actions[6] = SmartDCAHandler.setPairPaused.selector;
         actions[7] = SmartDCAHandler.moveRates.selector;
         actions[8] = SmartDCAHandler.setFeeRate.selector;
         actions[9] = SmartDCAHandler.passTime.selector;
@@ -382,11 +384,10 @@ contract SmartDCA_InvariantsTest is SmartDCABase {
         _checkForward(ethPairId);
     }
 
-    /// @notice An open round never runs more parts than it was split into, holds nothing before it starts, and has
-    ///         no stable left after its last part
-    function invariant_partsStayWithinTheSplit() public view {
-        _checkParts(pairId);
-        _checkParts(ethPairId);
+    /// @notice An open round holds nothing before it starts, and never has more stable left than its net
+    function invariant_roundAmountsStayWithinTheNet() public view {
+        _checkRoundAmounts(pairId);
+        _checkRoundAmounts(ethPairId);
     }
 
     /// @notice A plan only leaves Active, to Cancelled or Claimed, and a closed plan never changes status again
@@ -413,7 +414,7 @@ contract SmartDCA_InvariantsTest is SmartDCABase {
         console.log("plans", handler.creates(), "top ups", handler.topUps());
         console.log("withdraws", handler.withdraws(), "cancels", handler.cancels());
         console.log("claims", handler.claims(), "buys started", handler.buysStarted());
-        console.log("orders", handler.orders(), "resplits", handler.resplits());
+        console.log("orders", handler.orders(), "pair pauses", handler.pairPauses());
         console.log("settles", handler.settles(), "transfers", handler.transfers());
         console.log("force buys", handler.forceBuys());
     }
@@ -462,28 +463,24 @@ contract SmartDCA_InvariantsTest is SmartDCABase {
         lastCumBaseIndex[pid] = pair.assetPerPrincipalIndex;
     }
 
-    function _checkParts(uint32 pid) internal view {
+    function _checkRoundAmounts(uint32 pid) internal view {
         uint32 open = _pairOf(pid).lastSettledRound + 1;
-        (uint8 partsTotal, uint8 partsDone, , , , , uint256 stableToSwap, uint256 assetBought, , , , , , ) = dca.rounds(
+        (, uint256 redeemed, uint256 net, uint256 stableToSwap, uint256 assetBought, , , , , , ) = dca.rounds(
             pid,
             open
         );
-        assertLe(partsDone, partsTotal, "parts done over total");
-        if (partsTotal == 0) {
-            assertEq(partsDone, 0, "parts done before start");
+        if (redeemed == 0) {
+            assertEq(net, 0, "net before start");
             assertEq(stableToSwap, 0, "stable before start");
             assertEq(assetBought, 0, "asset before start");
-        } else if (partsDone == partsTotal) {
-            assertEq(stableToSwap, 0, "stable left after the last part");
+        } else {
+            assertLe(stableToSwap, net, "stable left over the net");
         }
     }
 
     function _checkEnding(uint32 pid) internal view {
         ISmartDCA.Pair memory pair = _pairOf(pid);
-        (, , , , , , , , , , uint256 unitsEnding, uint256 principalEnding, , ) = dca.rounds(
-            pid,
-            pair.lastSettledRound + 1
-        );
+        (, , , , , , , uint256 unitsEnding, uint256 principalEnding, , ) = dca.rounds(pid, pair.lastSettledRound + 1);
         assertLe(unitsEnding, pair.roundStableUnits, "ending units");
         assertLe(principalEnding, pair.roundPrincipal, "ending principal");
     }
@@ -492,12 +489,12 @@ contract SmartDCA_InvariantsTest is SmartDCABase {
 
     /// @dev `roundStableUnits` of the pair when its next round is started, else 0
     function _startedDue(uint32 pid) internal view returns (uint256) {
-        return _openRound(pid).partsTotal == 0 ? 0 : _pairOf(pid).roundStableUnits;
+        return _openRound(pid).stableRedeemed == 0 ? 0 : _pairOf(pid).roundStableUnits;
     }
 
     function _openRound(uint32 pid) internal view returns (ISmartDCA.Round memory r) {
         uint32 round = _pairOf(pid).lastSettledRound + 1;
-        (r.partsTotal, r.partsDone, , , , , r.stableToSwap, r.assetBought, , , , , , ) = dca.rounds(pid, round);
+        (, r.stableRedeemed, , r.stableToSwap, r.assetBought, , , , , , ) = dca.rounds(pid, round);
     }
 
     function _pairOf(uint32 pid) internal view returns (ISmartDCA.Pair memory p) {
@@ -507,6 +504,7 @@ contract SmartDCA_InvariantsTest is SmartDCABase {
             p.enabled,
             p.lastSettledRound,
             p.lockEmittedRound,
+            p.paused,
             p.roundStableUnits,
             p.roundPrincipal,
             p.assetPerUnitIndex,

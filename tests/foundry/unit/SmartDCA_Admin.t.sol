@@ -14,32 +14,42 @@ import { SmartDCABase } from "./SmartDCABase.t.sol";
 contract SmartDCA_AdminTest is SmartDCABase {
     address internal stranger = makeAddr("stranger");
 
-    function test_initialize_revertsOnAZeroReserve() public {
-        SmartDCA impl = new SmartDCA(address(comptroller), address(registry), address(oracle), address(swapHelper));
+    function test_initialize_revertsOnAZeroReserveOrSwapHelper() public {
+        SmartDCA impl = new SmartDCA(address(comptroller), address(registry), address(oracle));
         vm.expectRevert(ISmartDCA.ZeroAddress.selector);
-        new ERC1967Proxy(address(impl), abi.encodeCall(SmartDCA.initialize, (address(acm), address(0))));
+        new ERC1967Proxy(
+            address(impl),
+            abi.encodeCall(SmartDCA.initialize, (address(acm), address(0), address(swapHelper)))
+        );
+        vm.expectRevert(ISmartDCA.ZeroAddress.selector);
+        new ERC1967Proxy(address(impl), abi.encodeCall(SmartDCA.initialize, (address(acm), reserve, address(0))));
     }
 
     function test_initialize_revertsOnTheImplementation() public {
-        SmartDCA impl = new SmartDCA(address(comptroller), address(registry), address(oracle), address(swapHelper));
+        SmartDCA impl = new SmartDCA(address(comptroller), address(registry), address(oracle));
         vm.expectRevert(bytes("Initializable: contract is already initialized"));
-        impl.initialize(address(acm), reserve);
+        impl.initialize(address(acm), reserve, address(swapHelper));
     }
 
     function test_initialize_onlyOnce() public {
         vm.expectRevert(bytes("Initializable: contract is already initialized"));
-        dca.initialize(address(acm), reserve);
+        dca.initialize(address(acm), reserve, address(swapHelper));
         assertEq(dca.reserve(), reserve);
+        assertEq(address(dca.swapHelper()), address(swapHelper));
         assertEq(dca.maxSlippageBps(), 10);
-        assertEq(dca.maxParts(), 10);
         assertEq(dca.minBuys(), 2);
         assertEq(dca.maxBuys(), 60);
     }
 
     function test_initialize_setsTheOracleBandTo1Percent() public {
-        SmartDCA impl = new SmartDCA(address(comptroller), address(registry), address(oracle), address(swapHelper));
+        SmartDCA impl = new SmartDCA(address(comptroller), address(registry), address(oracle));
         SmartDCA fresh = SmartDCA(
-            address(new ERC1967Proxy(address(impl), abi.encodeCall(SmartDCA.initialize, (address(acm), reserve))))
+            address(
+                new ERC1967Proxy(
+                    address(impl),
+                    abi.encodeCall(SmartDCA.initialize, (address(acm), reserve, address(swapHelper)))
+                )
+            )
         );
         assertEq(fresh.maxOracleDeviationBps(), 100);
     }
@@ -61,8 +71,8 @@ contract SmartDCA_AdminTest is SmartDCABase {
         dca.setMaxSlippage(1);
         _expectUnauthorized("setMaxOracleDeviation(uint16)");
         dca.setMaxOracleDeviation(1);
-        _expectUnauthorized("setMaxParts(uint8)");
-        dca.setMaxParts(1);
+        _expectUnauthorized("setPairPaused(uint32,bool)");
+        dca.setPairPaused(pairId, true);
         _expectUnauthorized("pause()");
         dca.pause();
         _expectUnauthorized("setYieldSource(uint32,uint8,uint8,address)");
@@ -83,6 +93,8 @@ contract SmartDCA_AdminTest is SmartDCABase {
         dca.sweepToken(address(usdt), stranger);
         _expectUnauthorized("setReserve(address)");
         dca.setReserve(stranger);
+        _expectUnauthorized("setSwapHelper(address)");
+        dca.setSwapHelper(stranger);
         _expectUnauthorized("setAllowedRouter(address,bool)");
         dca.setAllowedRouter(stranger, true);
         vm.stopPrank();
@@ -96,10 +108,6 @@ contract SmartDCA_AdminTest is SmartDCABase {
         vm.expectRevert(ISmartDCA.AboveHardCap.selector);
         dca.setMaxOracleDeviation(10_001);
         vm.expectRevert(ISmartDCA.AboveHardCap.selector);
-        dca.setMaxParts(51);
-        vm.expectRevert(ISmartDCA.InvalidParameter.selector);
-        dca.setMaxParts(0);
-        vm.expectRevert(ISmartDCA.AboveHardCap.selector);
         dca.setBuyBounds(2, 121);
         vm.expectRevert(ISmartDCA.InvalidParameter.selector);
         dca.setBuyBounds(5, 4);
@@ -107,6 +115,8 @@ contract SmartDCA_AdminTest is SmartDCABase {
         dca.setMinAmountPerBuy(address(usdt), 0);
         vm.expectRevert(ISmartDCA.ZeroAddress.selector);
         dca.setReserve(address(0));
+        vm.expectRevert(ISmartDCA.ZeroAddress.selector);
+        dca.setSwapHelper(address(0));
         vm.expectRevert(ISmartDCA.ZeroAddress.selector);
         dca.setKeeper(address(0), true);
         vm.expectRevert(ISmartDCA.ZeroAddress.selector);
@@ -283,8 +293,8 @@ contract SmartDCA_AdminTest is SmartDCABase {
 
         vm.warp(dca.nextLockTime(pairId));
         vm.startPrank(keeper);
-        dca.startRound(pairId, 1);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.startRound(pairId);
+        _swap(pairId, _stableLeft(pairId));
         vBTC.setErrors(1, 0);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.SourceCallFailed.selector, address(vBTC), 1));
         dca.settleRound(pairId);
@@ -332,7 +342,7 @@ contract SmartDCA_AdminTest is SmartDCABase {
         // Mid-round stable is owed to the round
         vm.warp(NOV_LOCK);
         vm.prank(keeper);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
         usdt.mint(address(dca), 1e18);
         dca.sweepToken(address(usdt), stranger);
         assertEq(usdt.balanceOf(stranger), 1e18);
@@ -396,9 +406,6 @@ contract SmartDCA_AdminTest is SmartDCABase {
         emit ISmartDCA.MaxOracleDeviationUpdated(10_000, 0);
         dca.setMaxOracleDeviation(0);
         vm.expectEmit(address(dca));
-        emit ISmartDCA.MaxPartsUpdated(10, 50);
-        dca.setMaxParts(50);
-        vm.expectEmit(address(dca));
         emit ISmartDCA.BuyBoundsUpdated(2, 60, 1, 120);
         dca.setBuyBounds(1, 120);
         vm.expectEmit(address(dca));
@@ -407,15 +414,18 @@ contract SmartDCA_AdminTest is SmartDCABase {
         vm.expectEmit(address(dca));
         emit ISmartDCA.ReserveUpdated(reserve, stranger);
         dca.setReserve(stranger);
+        vm.expectEmit(address(dca));
+        emit ISmartDCA.SwapHelperUpdated(address(swapHelper), stranger);
+        dca.setSwapHelper(stranger);
 
         assertEq(dca.feeRateBps(), 2_000);
         assertEq(dca.maxSlippageBps(), 100);
         assertEq(dca.maxOracleDeviationBps(), 0);
-        assertEq(dca.maxParts(), 50);
         assertEq(dca.minBuys(), 1);
         assertEq(dca.maxBuys(), 120);
         assertEq(dca.minAmountPerBuy(address(usdt)), 1);
         assertEq(dca.reserve(), stranger);
+        assertEq(address(dca.swapHelper()), stranger);
     }
 
     function test_setters_rejectZeroInputs() public {
@@ -474,7 +484,7 @@ contract SmartDCA_AdminTest is SmartDCABase {
         vm.warp(NOV_LOCK);
         vm.prank(keeper);
         vm.expectPartialRevert(ISmartDCA.NotRoundCaller.selector);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
     }
 
     /// @dev Core to Hub and back: plans keep their units, and claim to Core needs a Core source
@@ -516,8 +526,8 @@ contract SmartDCA_AdminTest is SmartDCABase {
         _create(alice, 1200e18, 12);
         vm.warp(NOV_LOCK);
         vm.startPrank(keeper);
-        dca.startRound(pairId, 2);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.startRound(pairId);
+        _swap(pairId, 50e18);
         vm.stopPrank();
 
         btcb.mint(address(dca), 7);
@@ -530,13 +540,11 @@ contract SmartDCA_AdminTest is SmartDCABase {
 
     function test_constructor_rejectsZeroAddresses() public {
         vm.expectRevert(ISmartDCA.ZeroAddress.selector);
-        new SmartDCA(address(0), address(registry), address(oracle), address(swapHelper));
+        new SmartDCA(address(0), address(registry), address(oracle));
         vm.expectRevert(ISmartDCA.ZeroAddress.selector);
-        new SmartDCA(address(comptroller), address(0), address(oracle), address(swapHelper));
+        new SmartDCA(address(comptroller), address(0), address(oracle));
         vm.expectRevert(ISmartDCA.ZeroAddress.selector);
-        new SmartDCA(address(comptroller), address(registry), address(0), address(swapHelper));
-        vm.expectRevert(ISmartDCA.ZeroAddress.selector);
-        new SmartDCA(address(comptroller), address(registry), address(oracle), address(0));
+        new SmartDCA(address(comptroller), address(registry), address(0));
     }
 
     function _expectUnauthorized(string memory sig) internal {

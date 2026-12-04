@@ -25,7 +25,7 @@ contract SmartDCA_LensTest is SmartDCABase {
         SmartDCALens.PlanView memory v = lens.getPlan(dca, id);
         assertEq(uint8(v.state), uint8(SmartDCALens.PlanState.Active));
         assertEq(v.owner, alice);
-        assertEq(v.firstRound, NOV);
+        assertEq(v.firstBuyRound, NOV);
         assertEq(v.lastRound, NOV + 11);
         assertFalse(v.inRunningRound);
         assertEq(v.totalBuys, 12);
@@ -47,7 +47,7 @@ contract SmartDCA_LensTest is SmartDCABase {
         hub.setPricePerShare(1.001e18);
         vm.warp(NOV_LOCK);
         vm.prank(keeper);
-        dca.startRound(pairId, 2);
+        dca.startRound(pairId);
 
         SmartDCALens.PlanView memory v = lens.getPlan(dca, id);
         assertTrue(v.inRunningRound);
@@ -99,7 +99,7 @@ contract SmartDCA_LensTest is SmartDCABase {
         _runRound(1);
         _topUp(alice, id, 100e18);
         SmartDCALens.PlanView memory v = lens.getPlan(dca, id);
-        assertEq(v.firstRound, NOV);
+        assertEq(v.firstBuyRound, NOV);
         assertEq(v.lastRound, NOV + 2);
         assertEq(v.buysSettled, 1);
         assertEq(v.totalBuys, 3);
@@ -109,7 +109,7 @@ contract SmartDCA_LensTest is SmartDCABase {
         vm.prank(alice);
         dca.claimPlan(id, false, alice);
         v = lens.getPlan(dca, id);
-        assertEq(v.firstRound, NOV);
+        assertEq(v.firstBuyRound, NOV);
         assertEq(v.buysSettled, 3);
     }
 
@@ -126,15 +126,14 @@ contract SmartDCA_LensTest is SmartDCABase {
         assertEq(uint8(lens.getPair(dca, pairId).state), uint8(SmartDCALens.PairState.Locked));
 
         vm.startPrank(keeper);
-        dca.startRound(pairId, 3);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.startRound(pairId);
+        assertEq(lens.getPair(dca, pairId).stableToSwap, 100e18);
+        _swap(pairId, 40e18);
         v = lens.getPair(dca, pairId);
         assertEq(uint8(v.state), uint8(SmartDCALens.PairState.Executing));
-        assertEq(v.parts, 3);
-        assertEq(v.partsDone, 1);
+        assertEq(v.stableToSwap, 60e18);
 
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        _swap(pairId, 60e18);
         dca.settleRound(pairId);
         vm.stopPrank();
         v = lens.getPair(dca, pairId);
@@ -149,7 +148,6 @@ contract SmartDCA_LensTest is SmartDCABase {
         SmartDCALens.Config memory c = lens.getConfig(dca);
         assertEq(c.feeRateBps, 500);
         assertEq(c.maxSlippageBps, 10);
-        assertEq(c.maxParts, 10);
         assertEq(c.minBuys, 2);
         assertEq(c.maxBuys, 60);
         assertEq(c.pairCount, 1);
@@ -193,7 +191,7 @@ contract SmartDCA_LensTest is SmartDCABase {
 
         vm.warp(NOV_LOCK);
         vm.prank(keeper);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
         assertApproxEqAbs(lens.getPlan(dca, aliceId).stablePending, v.nextBuyNet, 1);
     }
 
@@ -205,7 +203,7 @@ contract SmartDCA_LensTest is SmartDCABase {
 
         vm.warp(dca.nextLockTime(pairId));
         vm.prank(keeper);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
 
         SmartDCALens.PairView memory v = lens.getPair(dca, pairId);
         assertEq(uint8(v.state), uint8(SmartDCALens.PairState.Executing));
@@ -224,20 +222,17 @@ contract SmartDCA_LensTest is SmartDCABase {
         assertEq(lens.getPair(dca, pairId).round, v.round, "same as after the pair catches up");
     }
 
-    function test_getPair_showsDisabledAndResplit() public {
+    function test_getPair_showsDisabledAndPaused() public {
         _create(alice, 1200e18, 12);
-        assertTrue(lens.getPair(dca, pairId).enabled);
-        dca.setPairEnabled(pairId, false);
-        vm.warp(NOV_LOCK);
-        vm.startPrank(keeper);
-        dca.startRound(pairId, 2);
-        dca.resplitRound(pairId, 3);
-        vm.stopPrank();
-
         SmartDCALens.PairView memory v = lens.getPair(dca, pairId);
+        assertTrue(v.enabled);
+        assertFalse(v.paused);
+        dca.setPairEnabled(pairId, false);
+        dca.setPairPaused(pairId, true);
+
+        v = lens.getPair(dca, pairId);
         assertFalse(v.enabled);
-        assertTrue(v.resplitUsed);
-        assertEq(v.parts, 3);
+        assertTrue(v.paused);
     }
 
     // ----- lens values against what the contract pays -----
@@ -293,7 +288,7 @@ contract SmartDCA_LensTest is SmartDCABase {
         SmartDCALens.PlanView memory pb = lens.getPlan(dca, b);
         vm.warp(NOV_LOCK);
         vm.prank(keeper);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
 
         assertApproxEqAbs(lens.getPlan(dca, a).stablePending, pa.nextBuyNet, 2, "alice");
         assertApproxEqAbs(lens.getPlan(dca, b).stablePending, pb.nextBuyNet, 2, "bob");
@@ -306,7 +301,7 @@ contract SmartDCA_LensTest is SmartDCABase {
         _create(alice, 1200e18, 12);
         vm.warp(NOV_LOCK);
         vm.prank(keeper);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
         vm.warp(dca.roundStart(DEC) + 1 days);
         uint256 b = _create(bob, 300e18, 3);
 
@@ -314,7 +309,7 @@ contract SmartDCA_LensTest is SmartDCABase {
         assertFalse(v.inRunningRound);
         assertEq(v.buysLeft, 3);
         assertEq(v.stablePending, 0);
-        assertEq(v.firstRound, DEC);
+        assertEq(v.firstBuyRound, DEC);
 
         SmartDCALens.PairView memory pv = lens.getPair(dca, pairId);
         assertEq(pv.round, NOV);
@@ -339,7 +334,7 @@ contract SmartDCA_LensTest is SmartDCABase {
         assertEq(uint8(vb.state), uint8(SmartDCALens.PlanState.Cancelled));
         assertEq(vb.buysSettled, 2);
         assertEq(vb.totalBuys, 12);
-        assertEq(vb.firstRound, NOV);
+        assertEq(vb.firstBuyRound, NOV);
         assertEq(vb.lastRound, NOV + 11);
     }
 

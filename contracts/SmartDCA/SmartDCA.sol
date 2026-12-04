@@ -31,10 +31,12 @@ import { ISmartDCA } from "./ISmartDCA.sol";
  *         settles, and new plans join next month's round instead.
  *      2. `startRound`. A keeper redeems the round's stable from the yield source and sends the fee to the Reserve.
  *         The fee is a share of the interest only, never of principal.
- *      3. `swapRoundPart`. The keeper swaps that stable for the asset in 1 to `maxParts` parts through SwapHelper,
- *         on routes built and signed off chain. Each part must return at least the keeper's fresh quote less
- *         `maxSlippageBps`, and that minimum can be at most `maxOracleDeviationBps` below the oracle value.
- *      4. `settleRound`. The asset bought is supplied to its yield source and the round closes.
+ *      3. `swapRoundPart`. The keeper swaps that stable for the asset through SwapHelper, in as many swaps as it
+ *         likes and of the size it picks, on routes built and signed off chain. Each swap must return at least the
+ *         keeper's fresh quote less `maxSlippageBps`, and that minimum can be at most `maxOracleDeviationBps` below
+ *         the oracle value.
+ *      4. `settleRound`. Once all the stable is sold, the asset bought is supplied to its yield source and the round
+ *         closes.
  *
  *      No round or plan call loops over the plans of a pair. Every plan sells the same number of stable units in each of its buys, so a pair
  *      only stores the totals of its next round (`roundStableUnits`, `roundPrincipal`). Settling a round adds the
@@ -52,11 +54,8 @@ import { ISmartDCA } from "./ISmartDCA.sol";
 contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, ReentrancyGuardUpgradeable {
     using SafeERC20 for IERC20;
 
-    /// @notice Highest slippage bound governance can set, for keeper swaps and for `forceBuy`, in basis points (1%)
+    /// @notice Highest `maxSlippageBps` or `forceBuyMaxDeviationBps` governance can set, in basis points (1%)
     uint16 public constant MAX_SLIPPAGE_BPS = 100;
-
-    /// @notice Highest value governance can set `maxParts` to
-    uint8 public constant MAX_PARTS = 50;
 
     /// @notice Highest number of buys a plan can have (10 years of monthly buys)
     uint8 public constant MAX_BUYS = 120;
@@ -76,18 +75,11 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
     ResilientOracleInterface public immutable ORACLE;
 
-    /// @notice SwapHelper every swap goes through; it only runs a multicall signed by its backend signer
-    /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
-    SwapHelper public immutable SWAP_HELPER;
-
     /// @notice Fee rate on the interest part of each buy and of a cancel, in basis points
     uint16 public feeRateBps;
 
     /// @notice Most a swap can return below the keeper's quote, in basis points
     uint16 public maxSlippageBps;
-
-    /// @notice Most parts one `startRound` or `resplitRound` call can split a round into
-    uint8 public maxParts;
 
     /// @notice Fewest buys a new plan can have
     uint8 public minBuys;
@@ -104,8 +96,8 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     /// @notice Highest fee rate governance can set, in basis points; 20% at launch
     uint16 public maxFeeRateBps;
 
-    /// @notice Most a `forceBuy` swap can return below the oracle price, in basis points
-    uint16 public fallbackSlippageBps;
+    /// @notice Most a `forceBuy` caller can pay below the oracle value of the stable it takes, in basis points
+    uint16 public forceBuyMaxDeviationBps;
 
     /// @notice Month of round 0, counted as `year * 12 + (month - 1)`; set once at deploy
     uint32 public anchorMonth;
@@ -141,11 +133,11 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     /// @dev Plan ids each owner holds
     mapping(address owner => uint256[] planIds) private _planIdsByOwner;
 
-    /// @notice PancakeSwap V3 route of each pair, used only by `forceBuy`
-    mapping(uint32 pairId => FallbackRoute) public fallbackRoutes;
-
     /// @notice Routers a keeper swap may call or approve
     mapping(address router => bool) public allowedRouters;
+
+    /// @notice SwapHelper every keeper swap goes through; it only runs a multicall signed by its backend signer
+    SwapHelper public swapHelper;
 
     /// @dev Storage gap for future upgrades; with the 13 slots above, SmartDCA's own state takes 50 slots
     uint256[37] private __gap;
@@ -155,38 +147,36 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
      * @param comptroller Core pool Comptroller
      * @param hubRegistry Liquidity Hub registry
      * @param oracle ResilientOracle
-     * @param swapHelper SwapHelper that runs the signed swap multicall
      * @custom:oz-upgrades-unsafe-allow constructor
      */
-    constructor(address comptroller, address hubRegistry, address oracle, address swapHelper) {
-        if (comptroller == address(0) || hubRegistry == address(0) || oracle == address(0) || swapHelper == address(0))
-            revert ZeroAddress();
+    constructor(address comptroller, address hubRegistry, address oracle) {
+        if (comptroller == address(0) || hubRegistry == address(0) || oracle == address(0)) revert ZeroAddress();
         COMPTROLLER = IComptroller(comptroller);
         HUB_REGISTRY = IHubRegistry(hubRegistry);
         ORACLE = ResilientOracleInterface(oracle);
-        SWAP_HELPER = SwapHelper(swapHelper);
         _disableInitializers();
     }
 
     /**
      * @notice Initializes the proxy with the launch parameters
-     * @dev Fee rate 0 with a cap of 20%, slippage bound 0.1%, up to 10 parts per round, 2 to 60 buys per plan, a
-     *      0.5% slippage bound for `forceBuy`, and a keeper swap's `minOut` at most 1% below the oracle value
+     * @dev Fee rate 0 with a cap of 20%, slippage bound 0.1%, 2 to 60 buys per plan, a 0.1% deviation bound for
+     *      `forceBuy`, and a keeper swap's `minOut` at most 1% below the oracle value
      * @param accessControlManager_ AccessControlManager
      * @param reserve_ Receives fees and rewards
+     * @param swapHelper_ SwapHelper that runs the signed swap multicall
      */
-    function initialize(address accessControlManager_, address reserve_) external initializer {
-        if (reserve_ == address(0)) revert ZeroAddress();
+    function initialize(address accessControlManager_, address reserve_, address swapHelper_) external initializer {
+        if (reserve_ == address(0) || swapHelper_ == address(0)) revert ZeroAddress();
         __AccessControlled_init(accessControlManager_);
         __Pausable_init();
         __ReentrancyGuard_init();
         reserve = reserve_;
+        swapHelper = SwapHelper(swapHelper_);
         maxFeeRateBps = 2_000;
         maxSlippageBps = 10;
-        maxParts = 10;
         minBuys = 2;
         maxBuys = 60;
-        fallbackSlippageBps = 50;
+        forceBuyMaxDeviationBps = 10;
         maxOracleDeviationBps = 100;
         // Round 0 is the latest 15th already passed, so every later round is still ahead
         anchorMonth = uint32(SmartDCAMath.latestStartedMonth(block.timestamp));
@@ -201,6 +191,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     ) external nonReentrant whenNotPaused returns (uint256 planId) {
         if (owner == address(0)) revert ZeroAddress();
         Pair storage pair = _pair(pairId);
+        if (pair.paused) revert PairPaused();
         if (!pair.enabled) revert PairDisabled();
         if (buys < minBuys || buys > maxBuys) revert InvalidBuys(buys, minBuys, maxBuys);
         uint256 minimum = minAmountPerBuy[pair.stable] * buys;
@@ -217,9 +208,9 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
 
         // Before the next round's lock the plan joins it, from the lock on the round after. During an overrun that
         // is the round right after the running one, not the calendar month.
-        uint32 nextRound = pair.lastSettledRound + 1;
-        uint32 firstRound = block.timestamp < roundStart(nextRound) ? nextRound : nextRound + 1;
-        _addToRound(pairId, pair, firstRound, buys, stableUnitsPerBuy, principalPerBuy);
+        uint32 nextRound = _nextRound(pair);
+        uint32 firstBuyRound = block.timestamp < roundStart(nextRound) ? nextRound : nextRound + 1;
+        _addToRound(pairId, pair, firstBuyRound, buys, stableUnitsPerBuy, principalPerBuy);
 
         planId = ++lastPlanId;
         plans[planId] = Plan({
@@ -227,13 +218,13 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
             pairId: pairId,
             status: PlanStatus.Active,
             scheduleBuys: buys,
-            buysBeforeSchedule: 0,
-            scheduleFirstRound: firstRound,
+            buysCarried: 0,
+            scheduleFirstRound: firstBuyRound,
             scheduleStableUnits: stableUnits,
             stableUnitsPerBuy: stableUnitsPerBuy,
             principalPerBuy: principalPerBuy,
             assetUnitsCarried: 0,
-            assetUnitsPaid: 0
+            assetUnitsPaidOut: 0
         });
         _planIdsByOwner[owner].push(planId);
 
@@ -246,7 +237,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
             stableUnitsPerBuy,
             principalPerBuy,
             buys,
-            firstRound
+            firstBuyRound
         );
     }
 
@@ -255,6 +246,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         Plan storage plan = _ownedActivePlan(planId);
         uint32 pairId = plan.pairId;
         Pair storage pair = pairs[pairId];
+        if (pair.paused) revert PairPaused();
         if (!pair.enabled) revert PairDisabled();
 
         uint8 buysSettled = _restartSchedule(plan, pairId, pair);
@@ -306,7 +298,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         if (assetUnits == 0) revert ZeroAmount();
         if (assetUnits > assetUnitsOwed) revert WithdrawExceedsBought(assetUnits, assetUnitsOwed);
 
-        plan.assetUnitsPaid += assetUnits;
+        plan.assetUnitsPaidOut += assetUnits;
         uint256 paid = _payAsset(plan.pairId, pair, assetUnits, toCore, receiver);
 
         emit BoughtWithdrawn(planId, receiver, assetUnits, toCore, paid);
@@ -323,10 +315,10 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         uint8 buysLeft = plan.scheduleBuys;
         _removeFromRound(pairId, pair, plan.scheduleFirstRound, buysLeft, plan.stableUnitsPerBuy, plan.principalPerBuy);
 
-        uint256 assetUnitsOwed = plan.assetUnitsCarried - plan.assetUnitsPaid;
+        uint256 assetUnitsOwed = plan.assetUnitsCarried - plan.assetUnitsPaidOut;
         uint256 stableUnitsLeft = plan.scheduleStableUnits - plan.stableUnitsPerBuy * buysSettled;
         plan.status = PlanStatus.Cancelled;
-        plan.assetUnitsPaid += assetUnitsOwed;
+        plan.assetUnitsPaidOut += assetUnitsOwed;
 
         uint256 stableRedeemed = _redeem(yieldSources[pairId][Side.Stable], pair.stable, stableUnitsLeft);
         uint256 principalLeft = plan.principalPerBuy * buysLeft;
@@ -353,7 +345,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
 
         uint256 assetUnitsOwed = _assetUnitsOwed(plan, pair);
         plan.status = PlanStatus.Claimed;
-        plan.assetUnitsPaid += assetUnitsOwed;
+        plan.assetUnitsPaidOut += assetUnitsOwed;
 
         // Stable units left by rounding `stableUnitsPerBuy` down: fewer than `scheduleBuys`, each worth about one
         // share of the first source the stable side used (under 1 wei for a Hub, about 2e8 wei for a Core vToken)
@@ -383,31 +375,31 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     }
 
     /// @inheritdoc ISmartDCA
-    function startRound(uint32 pairId, uint8 parts) external nonReentrant whenNotPaused {
+    function startRound(uint32 pairId) external nonReentrant whenNotPaused {
         Pair storage pair = _pair(pairId);
         _checkRoundCaller(pair);
-        _startRound(pairId, pair, parts);
+        _startRound(pairId, pair);
     }
 
     /// @inheritdoc ISmartDCA
     function swapRoundPart(
         uint32 pairId,
+        uint256 stableIn,
         uint256 quotedOut,
         bytes calldata swapData
     ) external nonReentrant whenNotPaused {
         Pair storage pair = _pair(pairId);
         _checkRoundCaller(pair);
-        uint32 round = pair.lastSettledRound + 1;
+        uint32 round = _nextRound(pair);
         Round storage r = _startedRound(pairId, round);
-        if (r.partsDone == r.partsTotal) revert NoPartsLeft();
+        _checkStableLeft(r, stableIn);
         if (quotedOut == 0) revert ZeroAmount();
 
-        uint256 stableIn = _nextPartStableIn(r);
         uint256 minOut = Math.mulDiv(quotedOut, SmartDCAMath.BPS - maxSlippageBps, SmartDCAMath.BPS);
         uint256 assetOut = SmartDCAAdminLib.keeperSwap(
             allowedRouters,
             pair,
-            address(SWAP_HELPER),
+            address(swapHelper),
             ORACLE,
             stableIn,
             minOut,
@@ -418,22 +410,6 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     }
 
     /// @inheritdoc ISmartDCA
-    function resplitRound(uint32 pairId, uint8 parts) external nonReentrant whenNotPaused {
-        Pair storage pair = _pair(pairId);
-        _checkRoundCaller(pair);
-        uint32 round = pair.lastSettledRound + 1;
-        Round storage r = _startedRound(pairId, round);
-        if (r.partsDone == r.partsTotal) revert NoPartsLeft();
-        if (r.resplitUsed) revert AlreadyResplit();
-        if (parts == 0 || parts > maxParts) revert InvalidParts();
-
-        r.resplitUsed = true;
-        r.partsTotal = r.partsDone + parts;
-
-        emit RoundResplit(pairId, round, r.partsDone, parts);
-    }
-
-    /// @inheritdoc ISmartDCA
     function settleRound(uint32 pairId) external nonReentrant whenNotPaused {
         Pair storage pair = _pair(pairId);
         _checkRoundCaller(pair);
@@ -441,33 +417,29 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     }
 
     /// @inheritdoc ISmartDCA
-    function forceBuy(uint32 pairId, uint8 parts) external nonReentrant whenNotPaused {
-        _checkAccessAllowed("forceBuy(uint32,uint8)");
+    function forceBuy(uint32 pairId, uint256 stableOut, uint256 assetIn) external nonReentrant whenNotPaused {
+        _checkAccessAllowed("forceBuy(uint32,uint256,uint256)");
         Pair storage pair = _pair(pairId);
-        if (fallbackRoutes[pairId].router == address(0)) revert NoFallbackRoute(pairId);
-        uint256 forceBuyFrom = roundStart(pair.lastSettledRound + 1) + _fallbackDelay();
+        if (pair.paused) revert PairPaused();
+        uint256 forceBuyFrom = roundStart(_nextRound(pair)) + _fallbackDelay();
         if (block.timestamp < forceBuyFrom) revert RoundNotStarted(forceBuyFrom);
 
-        if (rounds[pairId][pair.lastSettledRound + 1].partsTotal == 0) _startRound(pairId, pair, parts);
-        uint32 round = pair.lastSettledRound + 1;
+        if (rounds[pairId][_nextRound(pair)].stableRedeemed == 0) _startRound(pairId, pair);
+        uint32 round = _nextRound(pair);
         Round storage r = _startedRound(pairId, round);
-        if (parts != 0 && parts < r.partsTotal - r.partsDone) {
-            r.partsTotal = r.partsDone + parts;
-            emit RoundResplit(pairId, round, r.partsDone, parts);
-        }
-        // Skipped when the keeper swapped every part but did not settle
-        if (r.partsDone != r.partsTotal) {
-            uint256 stableIn = _nextPartStableIn(r);
-            (uint256 assetOut, uint256 quotedOut, uint256 minOut) = SmartDCAAdminLib.fallbackSwap(
-                fallbackRoutes[pairId],
+        // 0 fills nothing, so the call only starts or settles the round
+        if (stableOut != 0) {
+            _checkStableLeft(r, stableOut);
+            (uint256 assetOut, uint256 quotedOut, uint256 minOut) = SmartDCAAdminLib.forceBuyFill(
                 pair,
                 ORACLE,
-                stableIn,
-                fallbackSlippageBps
+                stableOut,
+                assetIn,
+                forceBuyMaxDeviationBps
             );
-            _recordPart(pairId, round, r, stableIn, assetOut, quotedOut, minOut);
+            _recordPart(pairId, round, r, stableOut, assetOut, quotedOut, minOut);
         }
-        if (r.partsDone == r.partsTotal) _settleRound(pairId, pair);
+        if (r.stableToSwap == 0) _settleRound(pairId, pair);
     }
 
     /// @inheritdoc ISmartDCA
@@ -521,15 +493,6 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     }
 
     /// @inheritdoc ISmartDCA
-    function setMaxParts(uint8 newMaxParts) external {
-        _checkAccessAllowed("setMaxParts(uint8)");
-        if (newMaxParts == 0) revert InvalidParameter();
-        if (newMaxParts > MAX_PARTS) revert AboveHardCap();
-        emit MaxPartsUpdated(maxParts, newMaxParts);
-        maxParts = newMaxParts;
-    }
-
-    /// @inheritdoc ISmartDCA
     function pause() external {
         _checkAccessAllowed("pause()");
         _pause();
@@ -550,7 +513,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
             source,
             HUB_REGISTRY,
             COMPTROLLER,
-            block.timestamp >= roundStart(pair.lastSettledRound + 1)
+            block.timestamp >= roundStart(_nextRound(pair))
         );
     }
 
@@ -623,6 +586,13 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     }
 
     /// @inheritdoc ISmartDCA
+    function setPairPaused(uint32 pairId, bool paused_) external {
+        _checkAccessAllowed("setPairPaused(uint32,bool)");
+        _pair(pairId).paused = paused_;
+        emit PairPausedUpdated(pairId, paused_);
+    }
+
+    /// @inheritdoc ISmartDCA
     function unpause() external {
         _checkAccessAllowed("unpause()");
         _unpause();
@@ -641,18 +611,11 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     }
 
     /// @inheritdoc ISmartDCA
-    function setFallbackRoute(uint32 pairId, address router, bytes calldata path) external {
-        _checkAccessAllowed("setFallbackRoute(uint32,address,bytes)");
-        _pair(pairId);
-        SmartDCAAdminLib.setFallbackRoute(fallbackRoutes[pairId], pairId, router, path);
-    }
-
-    /// @inheritdoc ISmartDCA
-    function setFallbackSlippage(uint16 newSlippageBps) external {
-        _checkAccessAllowed("setFallbackSlippage(uint16)");
-        if (newSlippageBps > MAX_SLIPPAGE_BPS) revert AboveHardCap();
-        emit FallbackSlippageUpdated(fallbackSlippageBps, newSlippageBps);
-        fallbackSlippageBps = newSlippageBps;
+    function setForceBuyMaxDeviation(uint16 newMaxDeviationBps) external {
+        _checkAccessAllowed("setForceBuyMaxDeviation(uint16)");
+        if (newMaxDeviationBps > MAX_SLIPPAGE_BPS) revert AboveHardCap();
+        emit ForceBuyMaxDeviationUpdated(forceBuyMaxDeviationBps, newMaxDeviationBps);
+        forceBuyMaxDeviationBps = newMaxDeviationBps;
     }
 
     /// @inheritdoc ISmartDCA
@@ -672,8 +635,16 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     }
 
     /// @inheritdoc ISmartDCA
+    function setSwapHelper(address newSwapHelper) external {
+        _checkAccessAllowed("setSwapHelper(address)");
+        if (newSwapHelper == address(0)) revert ZeroAddress();
+        emit SwapHelperUpdated(address(swapHelper), newSwapHelper);
+        swapHelper = SwapHelper(newSwapHelper);
+    }
+
+    /// @inheritdoc ISmartDCA
     function nextLockTime(uint32 pairId) external view returns (uint256) {
-        return roundStart(pairs[pairId].lastSettledRound + 1);
+        return roundStart(_nextRound(pairs[pairId]));
     }
 
     /// @inheritdoc ISmartDCA
@@ -697,24 +668,21 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     }
 
     /// @dev Body of `startRound`, after the caller check
-    function _startRound(uint32 pairId, Pair storage pair, uint8 parts) internal {
-        if (parts == 0 || parts > maxParts) revert InvalidParts();
-
+    function _startRound(uint32 pairId, Pair storage pair) internal {
         // Rounds with nothing to buy settle here with no swap
         _settleEmptyRounds(pairId, pair);
-        uint32 round = pair.lastSettledRound + 1;
+        uint32 round = _nextRound(pair);
         if (block.timestamp < roundStart(round)) return;
         _emitRoundLocked(pairId, pair);
 
         Round storage r = rounds[pairId][round];
-        if (r.partsTotal != 0) revert RoundAlreadyStarted(pairId);
+        if (r.stableRedeemed != 0) revert RoundAlreadyStarted(pairId);
 
         uint256 stableRedeemed = _redeem(yieldSources[pairId][Side.Stable], pair.stable, pair.roundStableUnits);
         if (stableRedeemed == 0) revert ZeroAmount();
         (uint256 fee, uint16 rate) = SmartDCAMath.roundFee(stableRedeemed, pair.roundPrincipal, feeRateBps);
         uint256 stableNet = stableRedeemed - fee;
 
-        r.partsTotal = parts;
         r.feeRateBps = rate;
         r.stableRedeemed = stableRedeemed;
         r.stableNet = stableNet;
@@ -724,19 +692,10 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
             IERC20(pair.stable).safeTransfer(reserve, fee);
             emit RoundFeeCollected(pairId, round, fee);
         }
-        emit RoundStarted(
-            pairId,
-            round,
-            parts,
-            pair.roundStableUnits,
-            stableRedeemed,
-            pair.roundPrincipal,
-            rate,
-            stableNet
-        );
+        emit RoundStarted(pairId, round, pair.roundStableUnits, stableRedeemed, pair.roundPrincipal, rate, stableNet);
     }
 
-    /// @dev Books a swapped part of the round and emits `RoundPartSwapped`
+    /// @dev Books a swap of the round and emits `RoundPartSwapped`
     function _recordPart(
         uint32 pairId,
         uint32 round,
@@ -748,15 +707,14 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     ) internal {
         r.stableToSwap -= stableIn;
         r.assetBought += assetOut;
-        r.partsDone += 1;
-        emit RoundPartSwapped(pairId, round, r.partsDone, stableIn, assetOut, quotedOut, minOut);
+        emit RoundPartSwapped(pairId, round, stableIn, assetOut, quotedOut, minOut);
     }
 
     /// @dev Body of `settleRound`, after the caller check
     function _settleRound(uint32 pairId, Pair storage pair) internal {
-        uint32 round = pair.lastSettledRound + 1;
+        uint32 round = _nextRound(pair);
         Round storage r = _startedRound(pairId, round);
-        if (r.partsDone != r.partsTotal) revert PartsLeft();
+        if (r.stableToSwap != 0) revert StableLeft(r.stableToSwap);
 
         uint256 assetUnits = _deposit(yieldSources[pairId][Side.Asset], pair.asset, r.assetBought);
         (uint256 perUnitStep, uint256 perPrincipalStep) = SmartDCAMath.roundIndexSteps(
@@ -790,7 +748,7 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     /// @dev Settles, with no swap, every round of the pair that has nothing to buy and whose lock time has passed
     function _settleEmptyRounds(uint32 pairId, Pair storage pair) internal {
         while (pair.roundStableUnits == 0) {
-            uint32 round = pair.lastSettledRound + 1;
+            uint32 round = _nextRound(pair);
             if (block.timestamp < roundStart(round)) return;
             Round storage r = rounds[pairId][round];
             _closeRound(pair, r, round);
@@ -809,14 +767,14 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
 
     /// @dev Emits `RoundLocked` once per round with plans, from the round's lock time
     function _emitRoundLocked(uint32 pairId, Pair storage pair) internal {
-        uint32 round = pair.lastSettledRound + 1;
+        uint32 round = _nextRound(pair);
         if (pair.lockEmittedRound == round || block.timestamp < roundStart(round)) return;
         pair.lockEmittedRound = round;
         emit RoundLocked(pairId, round);
     }
 
     /// @dev Settles empty rounds, then restarts the plan's schedule from its next unsettled round: buys already
-    ///      settled move into `buysBeforeSchedule` and what they bought into `assetUnitsCarried`. Returns the number
+    ///      settled move into `buysCarried` and what they bought into `assetUnitsCarried`. Returns the number
     ///      of buys settled. Reverts with `PlanMatured` when every buy settled, or `PlanInRunningRound` while the plan
     ///      is in the running round.
     function _restartSchedule(
@@ -829,30 +787,30 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         if (buysSettled == plan.scheduleBuys) revert PlanMatured();
         if (_inRunningRound(plan, pair)) revert PlanInRunningRound();
         plan.assetUnitsCarried += _assetUnitsFromIndex(plan, pairId, buysSettled);
-        plan.buysBeforeSchedule += buysSettled;
+        plan.buysCarried += buysSettled;
         plan.scheduleFirstRound += buysSettled;
         plan.scheduleBuys -= buysSettled;
     }
 
     /// @dev Adds a plan's amounts per buy to the pair's next round, or, for a later first round, to the joining
-    ///      totals of the round before it, and to the ending totals of its last round, `firstRound + buys - 1`
+    ///      totals of the round before it, and to the ending totals of its last round, `firstBuyRound + buys - 1`
     function _addToRound(
         uint32 pairId,
         Pair storage pair,
-        uint32 firstRound,
+        uint32 firstBuyRound,
         uint8 buys,
         uint256 stableUnitsPerBuy,
         uint256 principalPerBuy
     ) internal {
-        if (firstRound <= pair.lastSettledRound + 1) {
+        if (firstBuyRound <= _nextRound(pair)) {
             pair.roundStableUnits += stableUnitsPerBuy;
             pair.roundPrincipal += principalPerBuy;
         } else {
-            Round storage r = rounds[pairId][firstRound - 1];
+            Round storage r = rounds[pairId][firstBuyRound - 1];
             r.stableUnitsJoining += stableUnitsPerBuy;
             r.principalJoining += principalPerBuy;
         }
-        Round storage last = rounds[pairId][firstRound + buys - 1];
+        Round storage last = rounds[pairId][firstBuyRound + buys - 1];
         last.stableUnitsEnding += stableUnitsPerBuy;
         last.principalEnding += principalPerBuy;
     }
@@ -861,20 +819,20 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     function _removeFromRound(
         uint32 pairId,
         Pair storage pair,
-        uint32 firstRound,
+        uint32 firstBuyRound,
         uint8 buys,
         uint256 stableUnitsPerBuy,
         uint256 principalPerBuy
     ) internal {
-        if (firstRound <= pair.lastSettledRound + 1) {
+        if (firstBuyRound <= _nextRound(pair)) {
             pair.roundStableUnits -= stableUnitsPerBuy;
             pair.roundPrincipal -= principalPerBuy;
         } else {
-            Round storage r = rounds[pairId][firstRound - 1];
+            Round storage r = rounds[pairId][firstBuyRound - 1];
             r.stableUnitsJoining -= stableUnitsPerBuy;
             r.principalJoining -= principalPerBuy;
         }
-        Round storage last = rounds[pairId][firstRound + buys - 1];
+        Round storage last = rounds[pairId][firstBuyRound + buys - 1];
         last.stableUnitsEnding -= stableUnitsPerBuy;
         last.principalEnding -= principalPerBuy;
     }
@@ -928,22 +886,24 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         IERC20(pair.asset).safeTransfer(receiver, amount);
     }
 
-    /// @dev Only keepers, and only from the round's start time
+    /// @dev Only keepers, only while the pair is not paused, and only from the round's start time
     function _checkRoundCaller(Pair storage pair) internal view {
         if (!isKeeper[msg.sender]) revert NotRoundCaller(msg.sender);
-        uint256 startsAt = roundStart(pair.lastSettledRound + 1);
+        if (pair.paused) revert PairPaused();
+        uint256 startsAt = roundStart(_nextRound(pair));
         if (block.timestamp < startsAt) revert RoundNotStarted(startsAt);
     }
 
-    /// @dev The round, once `startRound` has run for it
+    /// @dev The round, once `startRound` has run for it. A started round always redeemed more than 0.
     function _startedRound(uint32 pairId, uint32 round) internal view returns (Round storage r) {
         r = rounds[pairId][round];
-        if (r.partsTotal == 0) revert StartRoundNotCalled(pairId);
+        if (r.stableRedeemed == 0) revert StartRoundNotCalled(pairId);
     }
 
-    /// @dev Stable the round's next part sells: an even share of what is left, so the last part sells all of it
-    function _nextPartStableIn(Round storage r) internal view returns (uint256) {
-        return r.stableToSwap / (r.partsTotal - r.partsDone);
+    /// @dev `amount` is above 0 and at most the round's stable left to swap
+    function _checkStableLeft(Round storage r, uint256 amount) internal view {
+        if (amount == 0) revert ZeroAmount();
+        if (amount > r.stableToSwap) revert ExceedsStableLeft(amount, r.stableToSwap);
     }
 
     /// @dev The pair, for a known id
@@ -959,6 +919,11 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
         if (plan.status != PlanStatus.Active) revert PlanNotActive();
     }
 
+    /// @dev The pair's next round: the running one, or the one plans join next
+    function _nextRound(Pair storage pair) internal view returns (uint32) {
+        return pair.lastSettledRound + 1;
+    }
+
     /// @dev Buys of the current schedule that have settled
     function _buysSettled(Plan storage plan, Pair storage pair) internal view returns (uint8) {
         return SmartDCAMath.buysSettled(pair.lastSettledRound, plan.scheduleFirstRound, plan.scheduleBuys);
@@ -968,17 +933,17 @@ contract SmartDCA is ISmartDCA, AccessControlledV8, PausableUpgradeable, Reentra
     function _inRunningRound(Plan storage plan, Pair storage pair) internal view returns (bool) {
         return
             SmartDCAMath.inRunningRound(
-                pair.lastSettledRound + 1,
+                _nextRound(pair),
                 plan.scheduleFirstRound,
                 plan.scheduleBuys,
-                block.timestamp >= roundStart(pair.lastSettledRound + 1)
+                block.timestamp >= roundStart(_nextRound(pair))
             );
     }
 
     /// @dev Asset units the plan holds now: bought and not yet paid out
     function _assetUnitsOwed(Plan storage plan, Pair storage pair) internal view returns (uint256) {
         uint256 fromIndex = _assetUnitsFromIndex(plan, plan.pairId, _buysSettled(plan, pair));
-        return plan.assetUnitsCarried + fromIndex - plan.assetUnitsPaid;
+        return plan.assetUnitsCarried + fromIndex - plan.assetUnitsPaidOut;
     }
 
     /// @dev Asset units bought in the first `buysSettled` rounds of the current schedule, read from the indexes

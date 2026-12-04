@@ -60,8 +60,8 @@ contract SmartDCA_SourcesTest is SmartDCABase {
         uint256 planId = _create(alice, 1200e18, 12);
         vm.warp(NOV_LOCK);
         vm.startPrank(keeper);
-        dca.startRound(pairId, 1);
-        dca.swapRoundPart(pairId, ANY_QUOTE, _swapData(pairId));
+        dca.startRound(pairId);
+        _swap(pairId, _stableLeft(pairId));
         vm.stopPrank();
 
         dca.setYieldSource(pairId, ISmartDCA.Side.Asset, ISmartDCA.SourceKind.Hub, address(btcHub));

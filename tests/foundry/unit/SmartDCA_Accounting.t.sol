@@ -16,9 +16,9 @@ contract SmartDCA_AccountingTest is SmartDCABase {
     /// @dev Asset units the plan owns, read from the round indexes
     function _assetUnitsOwed(uint256 planId) internal view returns (uint256) {
         ISmartDCA.Plan memory p = _plan(planId);
-        (, , , , , , , , , , , , uint256 iu0, ) = dca.rounds(pairId, p.scheduleFirstRound - 1);
-        (, , , , , , , , , , , , uint256 iu1, ) = dca.rounds(pairId, _pair().lastSettledRound);
-        return p.assetUnitsCarried + (p.stableUnitsPerBuy * (iu1 - iu0)) / 1e36 - p.assetUnitsPaid;
+        (, , , , , , , , , uint256 iu0, ) = dca.rounds(pairId, p.scheduleFirstRound - 1);
+        (, , , , , , , , , uint256 iu1, ) = dca.rounds(pairId, _pair().lastSettledRound);
+        return p.assetUnitsCarried + (p.stableUnitsPerBuy * (iu1 - iu0)) / 1e36 - p.assetUnitsPaidOut;
     }
 
     // ----- units and shares -----
@@ -192,7 +192,7 @@ contract SmartDCA_AccountingTest is SmartDCABase {
         _create(alice, 1200e18, 12);
         vm.warp(NOV_LOCK);
         vm.prank(keeper);
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
         vm.warp(dca.roundStart(DEC) + 1 days);
 
         uint256 bobPlan = _create(bob, 300e18, 3);
