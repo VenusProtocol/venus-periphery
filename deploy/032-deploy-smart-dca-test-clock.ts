@@ -108,8 +108,12 @@ async function deployCopy(ctx: Ctx, networkName: string): Promise<DeployResult> 
   const swapHelper = await deployVerified(ctx, SWAP_HELPER, "SwapHelper", [OPERATOR]);
   const adminLib = await deployVerified(ctx, "SmartDCAAdminLib_DCATest", "SmartDCAAdminLib", []);
 
+  // A re-run keeps the copy's anchor; a new one would deploy a new implementation
+  const existing = await deployments.getOrNull(DCA);
   const latest = await hre.ethers.provider.getBlock("latest");
-  const anchorTime = latest.timestamp - (latest.timestamp % ROUND_LENGTH);
+  const anchorTime = existing
+    ? (await deployments.read(DCA, "ANCHOR_TIME")).toNumber()
+    : latest.timestamp - (latest.timestamp % ROUND_LENGTH);
   const args = [comptroller, HubRegistry, ResilientOracle, ROUND_LENGTH, anchorTime, FORCE_BUY_DELAY];
   const proxyAdmin = await hre.artifacts.readArtifact(
     "hardhat-deploy/solc_0.8/openzeppelin/proxy/transparent/ProxyAdmin.sol:ProxyAdmin",
