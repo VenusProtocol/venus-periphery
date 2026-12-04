@@ -2583,9 +2583,7 @@
         "blockNumber": 146461139,
         "transactionHash": "0xe4af0c7fee04233d03a2635edde09094f2156aa19579d2f3119b962db7efbcb7",
         "address": "0xD33Ca8Cdc2Ee6b99f3a83d5142233308eD5EC555",
-        "topics": [
-          "0x7f26b83ff96e1f2b6a682f133852f6798a09c465da95921460cefb3847402498"
-        ],
+        "topics": ["0x7f26b83ff96e1f2b6a682f133852f6798a09c465da95921460cefb3847402498"],
         "data": "0x00000000000000000000000000000000000000000000000000000000000000ff",
         "logIndex": 0,
         "blockHash": "0x79bdd9f450dca12c530df878b9b4722415bd7ee726277bb93d83a9b3a14962ed"
