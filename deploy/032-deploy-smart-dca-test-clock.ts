@@ -37,8 +37,6 @@ const PAIRS: [string, string, number, string, number, string][] = [
   [U, BTCB, CORE, vU, CORE, vBTC],
   [U, WBNB, CORE, vU, CORE, vWBNB],
 ];
-const USDT_WBNB_PAIR_ID = 2;
-const USDT_WBNB_PATH = ethers.utils.solidityPack(["address", "uint24", "address"], [USDT, 100, WBNB]);
 const ALLOWED_ROUTERS = [PCS_V3_ROUTER, USDT, USDC, U, BTCB, WBNB];
 const MIN_AMOUNT_PER_BUY: [string, ethers.BigNumber][] = [
   [USDT, ethers.utils.parseUnits("10", 6)],
@@ -55,18 +53,18 @@ const SMART_DCA_PERMISSIONS = [
   "setBuyBounds(uint8,uint8)",
   "setKeeper(address,bool)",
   "setAllowedRouter(address,bool)",
-  "setFallbackRoute(uint32,address,bytes)",
-  "setFallbackSlippage(uint16)",
   "setMaxSlippage(uint16)",
   "setMaxOracleDeviation(uint16)",
-  "setMaxParts(uint8)",
   "setFeeRate(uint16)",
   "setMaxFeeRate(uint16)",
   "setReserve(address)",
   "sweepToken(address,address)",
   "pause()",
   "unpause()",
-  "forceBuy(uint32,uint8)",
+  "forceBuy(uint32,uint256,uint256)",
+  "setForceBuyMaxDeviation(uint16)",
+  "setPairPaused(uint32,bool)",
+  "setSwapHelper(address)",
 ];
 const DEFAULT_ADMIN_ROLE = ethers.constants.HashZero;
 
@@ -112,15 +110,7 @@ async function deployCopy(ctx: Ctx, networkName: string): Promise<DeployResult> 
 
   const latest = await hre.ethers.provider.getBlock("latest");
   const anchorTime = latest.timestamp - (latest.timestamp % ROUND_LENGTH);
-  const args = [
-    comptroller,
-    HubRegistry,
-    ResilientOracle,
-    swapHelper.address,
-    ROUND_LENGTH,
-    anchorTime,
-    FORCE_BUY_DELAY,
-  ];
+  const args = [comptroller, HubRegistry, ResilientOracle, ROUND_LENGTH, anchorTime, FORCE_BUY_DELAY];
   const proxyAdmin = await hre.artifacts.readArtifact(
     "hardhat-deploy/solc_0.8/openzeppelin/proxy/transparent/ProxyAdmin.sol:ProxyAdmin",
   );
@@ -133,7 +123,7 @@ async function deployCopy(ctx: Ctx, networkName: string): Promise<DeployResult> 
     proxy: {
       owner: deployer,
       proxyContract: "OptimizedTransparentUpgradeableProxy",
-      execute: { methodName: "initialize", args: [acm.address, reserve] },
+      execute: { methodName: "initialize", args: [acm.address, reserve, swapHelper.address] },
       viaAdminContract: { name: "SmartDCA_DCATest_ProxyAdmin", artifact: proxyAdmin },
     },
   });
@@ -168,10 +158,6 @@ async function configure({ deployments, deployer }: Ctx): Promise<void> {
   }
   const pairCount = Number(await read(DCA, "pairCount"));
   for (const pair of PAIRS.slice(pairCount)) await run("addPair", ...pair);
-  const route = await read(DCA, "fallbackRoutes", USDT_WBNB_PAIR_ID);
-  if (route.router === ethers.constants.AddressZero) {
-    await run("setFallbackRoute", USDT_WBNB_PAIR_ID, PCS_V3_ROUTER, USDT_WBNB_PATH);
-  }
   if (!(await read(DCA, "isKeeper", OPERATOR))) await run("setKeeper", OPERATOR, true);
   for (const router of ALLOWED_ROUTERS) {
     if (!(await read(DCA, "allowedRouters", router))) await run("setAllowedRouter", router, true);

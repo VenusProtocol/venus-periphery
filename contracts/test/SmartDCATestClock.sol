@@ -23,11 +23,10 @@ contract SmartDCATestClock is SmartDCA {
         address comptroller,
         address hubRegistry,
         address oracle,
-        address swapHelper,
         uint256 roundLength,
         uint256 anchorTime,
         uint256 forceBuyDelay
-    ) SmartDCA(comptroller, hubRegistry, oracle, swapHelper) {
+    ) SmartDCA(comptroller, hubRegistry, oracle) {
         if (roundLength == 0 || anchorTime == 0) revert InvalidParameter();
         ROUND_LENGTH = roundLength;
         ANCHOR_TIME = anchorTime;

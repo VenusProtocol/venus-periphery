@@ -58,7 +58,6 @@ contract SmartDCA_TestClockTest is Test {
             address(comptroller),
             address(registry),
             address(oracle),
-            address(swapHelper),
             ROUND,
             ANCHOR,
             DELAY
@@ -67,7 +66,7 @@ contract SmartDCA_TestClockTest is Test {
             address(
                 new ERC1967Proxy(
                     address(impl),
-                    abi.encodeCall(SmartDCA.initialize, (address(acm), makeAddr("reserve")))
+                    abi.encodeCall(SmartDCA.initialize, (address(acm), makeAddr("reserve"), address(swapHelper)))
                 )
             )
         );
@@ -119,18 +118,15 @@ contract SmartDCA_TestClockTest is Test {
 
         vm.prank(keeper);
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.RoundNotStarted.selector, ANCHOR + ROUND));
-        dca.startRound(pairId, 1);
+        dca.startRound(pairId);
 
         vm.warp(ANCHOR + ROUND);
         vm.prank(keeper);
-        dca.startRound(pairId, 1);
-        (uint8 partsTotal, , , , , , , , , , , , , ) = dca.rounds(pairId, 1);
-        assertEq(partsTotal, 1);
+        dca.startRound(pairId);
+        (, uint256 stableRedeemed, , , , , , , , , ) = dca.rounds(pairId, 1);
+        assertGt(stableRedeemed, 0);
 
-        vm.expectRevert(abi.encodeWithSelector(ISmartDCA.NoFallbackRoute.selector, pairId));
-        dca.forceBuy(pairId, 1);
-        dca.setFallbackRoute(pairId, makeAddr("router"), hex"00");
         vm.expectRevert(abi.encodeWithSelector(ISmartDCA.RoundNotStarted.selector, ANCHOR + ROUND + DELAY));
-        dca.forceBuy(pairId, 1);
+        dca.forceBuy(pairId, 0, 0);
     }
 }
