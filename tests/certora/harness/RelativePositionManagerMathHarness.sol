@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 pragma solidity 0.8.28;
 
-import {
-    RelativePositionManager,
-    IVToken
-} from "./RelativePositionManagerCopy.sol";
+import { RelativePositionManager, IVToken } from "./RelativePositionManagerCopy.sol";
 
 /// @dev Exposes the internal functions that do the arithmetic. Every getter calls the real function and adds no formula.
 contract RelativePositionManagerMathHarness is RelativePositionManager {

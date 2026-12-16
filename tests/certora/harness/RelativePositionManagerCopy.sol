@@ -975,7 +975,11 @@ contract RelativePositionManager is AccessControlledV8, ReentrancyGuardUpgradeab
         if (shortVToken.borrowBalanceCurrent(positionAccount) == 0) revert ZeroDebt();
 
         // Validate both close legs against their respective buckets in the shared pool (DSA==long only).
-        _validateSharedPoolRedeemAmounts(position, params.longAmountToRedeemForFirstSwap, params.dsaAmountToRedeemForSecondSwap);
+        _validateSharedPoolRedeemAmounts(
+            position,
+            params.longAmountToRedeemForFirstSwap,
+            params.dsaAmountToRedeemForSecondSwap
+        );
 
         uint256 amountToRepaySecond = _validateLossClose(
             position,
