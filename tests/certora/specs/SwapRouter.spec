@@ -4,7 +4,8 @@ import "../helpers/SwapHelperSummary.spec";
 using VbnbModel as vbnbModel;
 
 /*
- * SwapRouter: who it acts for, the output floor, the debt cap, what it keeps, who can send it BNB, and the sweeps.
+ * SwapRouter: who it acts for, the output floor, the debt cap, what it keeps, the allowances it leaves, its reentrancy
+ * lock, that `initialize` runs once, who can send it BNB, and the sweeps.
  *
  * The router's own code, `receive` included, runs as deployed. The markets, vBNB, WBNB and tokens are the models in
  * CoreSummary.spec, NativeSummary.spec and TokenSummary.spec. The swap pays any amount of one token, any token, to the
@@ -100,6 +101,39 @@ function routerSetup(env e, address vToken) {
     require vToken != currentContract && vToken != swapHelperModel && vToken != wbnbModel;
     // A market is never its own underlying
     require coreUnderlyingG[vToken] != vToken;
+}
+
+// ---------------------------------------------------------------- initialize
+
+/// After one `initialize`, another one reverts whoever calls it (SwapRouter.sol:127)
+rule initializeRunsOnce(env e1, env e2) {
+    initialize(e1);
+    // Every later transaction finds the proxy's code in place (the proxy initializes itself in its constructor)
+    require nativeCodesize[currentContract] != 0;
+    initialize@withrevert(e2);
+    assert lastReverted;
+}
+
+rule initializeRunsOnceSatisfy(env e) {
+    uint8 version = currentContract._initialized;
+    initialize(e);
+    satisfy version == 0 && currentContract._initialized != 0;
+}
+
+// ---------------------------------------------------------------- reentrancy lock
+
+/// While one swap function runs, all six revert (SwapRouter.sol:166, :202, :243, :283, :326, :361)
+rule noReentry(env e, method f, calldataarg args) filtered { f -> isSupply(f) || isRepay(f) } {
+    // Scenario under test: a swap function is running (2 is the guard's entered value)
+    require currentContract._status == 2;
+    f@withrevert(e, args);
+    assert lastReverted;
+}
+
+/// With the lock open the call goes through and opens the lock again
+rule noReentrySatisfy(env e, method f, calldataarg args) filtered { f -> isSupply(f) || isRepay(f) } {
+    f(e, args);
+    satisfy currentContract._status == 1;
 }
 
 // ---------------------------------------------------------------- acts only for the caller
@@ -375,6 +409,30 @@ rule routerBalancesAreUnchangedOtherSatisfy(
     mathint swaps0 = swapCountG;
     userCall(e, f, vToken, tokenIn, amountIn, minOut, data);
     satisfy vToken != vbnbModel && swapCountG == swaps0 + 1 && held0 != 0 && native0 != 0;
+}
+
+/// No call leaves an allowance behind: the market takes exactly what the router approves for it
+/// (SwapRouter.sol:528, :529, :556, :557)
+rule noAllowanceIsLeft(env e, method f, calldataarg args, address token, address spender) filtered { f -> !f.isView } {
+    // Holds before the first call, since a new router has approved nothing
+    require tokenAllowanceG[token][currentContract][spender] == 0;
+    f(e, args);
+    // No real token has 2^256 - 1 units, and a market holds at least what it just took. An allowance of exactly that
+    // size counts as unlimited and is not used up
+    require tokenBalanceG[token][spender] != max_uint256;
+    assert tokenAllowanceG[token][currentContract][spender] == 0;
+}
+
+/// A market other than vBNB took a nonzero amount through its allowance
+rule noAllowanceIsLeftSatisfy(
+    env e, method f, address vToken, address tokenIn, uint256 amountIn, uint256 minOut, bytes data
+) filtered { f -> isSupply(f) || isRepay(f) } {
+    routerSetup(e, vToken);
+    address token = marketToken(vToken);
+    uint256 cash0 = tokenBalanceG[token][vToken];
+    userCall(e, f, vToken, tokenIn, amountIn, minOut, data);
+    satisfy vToken != vbnbModel && tokenBalanceG[token][vToken] > cash0
+        && tokenAllowanceG[token][currentContract][vToken] == 0;
 }
 
 // ---------------------------------------------------------------- BNB sender and sweeps

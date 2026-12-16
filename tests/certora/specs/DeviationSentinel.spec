@@ -1,4 +1,5 @@
 import "../helpers/EBrakeOwner.spec";
+import "../helpers/InitializeOnce.spec";
 import "../helpers/SentinelBrakeSummary.spec";
 
 /*
@@ -21,6 +22,12 @@ methods {
 
 use rule accessManagerChangesOnlyByOwner;
 use rule accessManagerChangesOnlyByOwnerSatisfy;
+use rule initializeRunsOnce;
+use rule initializeRunsOnceSatisfy;
+use rule keeperIsStoredAsAsked;
+use rule keeperIsStoredAsAskedSatisfy;
+use rule onlyTheSetterChangesKeepers;
+use rule onlyTheSetterChangesKeepersSatisfy;
 
 persistent ghost mapping(address => address) marketUnderlyingG;
 persistent ghost mapping(address => mapping(address => uint256)) oraclePriceG;

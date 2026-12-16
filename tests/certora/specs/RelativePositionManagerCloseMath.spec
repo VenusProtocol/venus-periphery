@@ -259,3 +259,60 @@ rule lossCloseMinimumsCoverExpectedDebtSatisfy(
     satisfy repayFirst != 0 && minOutSecond != 0
         && (repayFirst + minOutSecond) * BPS() < posDebt(user, long, short) * fraction;
 }
+
+/// A loss close repays nothing in the second leg when the first one already covers the expected debt
+/// (RelativePositionManager.sol:1694 to :1699)
+rule lossCloseSecondLegIsZeroWhenCovered(
+    env e, address user, address long, address short, uint256 fraction, uint256 longToRedeem, uint256 repayFirst,
+    uint256 minOutFirst, uint256 minOutSecond
+) {
+    uint256 expectedShort;
+    _, _, expectedShort, _, _, _ = closeAmounts(e, user, long, short, fraction);
+    uint256 repaySecond;
+    _, repaySecond =
+        validateLossClose(e, user, long, short, fraction, longToRedeem, repayFirst, minOutFirst, minOutSecond);
+    assert repayFirst >= expectedShort => repaySecond == 0;
+}
+
+/// The first leg repays more than expected, within the tolerance
+rule lossCloseSecondLegIsZeroWhenCoveredSatisfy(
+    env e, address user, address long, address short, uint256 fraction, uint256 longToRedeem, uint256 repayFirst,
+    uint256 minOutFirst, uint256 minOutSecond
+) {
+    uint256 expectedShort;
+    _, _, expectedShort, _, _, _ = closeAmounts(e, user, long, short, fraction);
+    uint256 repaySecond;
+    _, repaySecond =
+        validateLossClose(e, user, long, short, fraction, longToRedeem, repayFirst, minOutFirst, minOutSecond);
+    satisfy expectedShort != 0 && repayFirst > expectedShort;
+}
+
+/// Otherwise the second leg repays exactly what the first one left of the expected debt. A full close adds the
+/// tolerance to that rest, rounded down by less than 1 wei (RelativePositionManager.sol:1699 to :1708)
+rule lossCloseSecondLegRepaysTheRest(
+    env e, address user, address long, address short, uint256 fraction, uint256 longToRedeem, uint256 repayFirst,
+    uint256 minOutFirst, uint256 minOutSecond
+) {
+    uint256 expectedShort;
+    _, _, expectedShort, _, _, _ = closeAmounts(e, user, long, short, fraction);
+    uint256 repaySecond;
+    _, repaySecond =
+        validateLossClose(e, user, long, short, fraction, longToRedeem, repayFirst, minOutFirst, minOutSecond);
+    mathint rest = expectedShort - repayFirst;
+    assert rest > 0 && fraction < BPS() => repaySecond == rest;
+    assert rest > 0 && fraction == BPS() => isFloor(repaySecond, rest * (BPS() + tolerance()), BPS());
+}
+
+/// A full close in two legs, with the tolerance added
+rule lossCloseSecondLegRepaysTheRestSatisfy(
+    env e, address user, address long, address short, uint256 fraction, uint256 longToRedeem, uint256 repayFirst,
+    uint256 minOutFirst, uint256 minOutSecond
+) {
+    uint256 expectedShort;
+    _, _, expectedShort, _, _, _ = closeAmounts(e, user, long, short, fraction);
+    uint256 repaySecond;
+    _, repaySecond =
+        validateLossClose(e, user, long, short, fraction, longToRedeem, repayFirst, minOutFirst, minOutSecond);
+    satisfy fraction == BPS() && repayFirst != 0 && repaySecond > expectedShort - repayFirst
+        && expectedShort > repayFirst;
+}

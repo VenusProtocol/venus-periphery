@@ -9,6 +9,7 @@ using FlashLoanModel as flashLoanModel;
  * The `loose` functions below answer four Core calls without the checks Core makes, so the manager's own checks have to
  * do the work: they do not look at the caller's delegation, and the flash loan does not look at the listing or at a zero
  * amount. They also record the liquidity check answer in force when the flash loan starts, and the amounts redeemed.
+ * The liquidity check records whether one market, `watchedMarketG`, was accrued when the manager first asked.
  */
 
 methods {
@@ -16,6 +17,8 @@ methods {
     function vBNB() external returns (address) envfree;
     function owner() external returns (address) envfree;
 
+    function _.getBorrowingPower(address account) external
+        => recordedBorrowingPower(account) expect (uint256, uint256, uint256);
     function _.markets(address vToken) external => coreMarkets(calledContract, vToken) expect (bool, uint256, bool);
     function _.redeemUnderlyingBehalf(address redeemer, uint256 amount) external with (env e)
         => looseRedeemUnderlyingBehalf(calledContract, e.msg.sender, redeemer, amount) expect uint256;
@@ -36,8 +39,30 @@ methods {
 /// The account's shortfall and liquidity error code when the flash loan started
 ghost uint256 flashStartShortfallG;
 ghost uint256 flashStartErrorG;
+/// The market a rule watches, whether a liquidity check ran yet, and whether the market was accrued at the first one
+ghost address watchedMarketG;
+ghost bool safetyCheckedG;
+ghost bool accruedAtFirstCheckG;
 /// Underlying redeemed since the start of the rule, before the treasury cut, per market and account
 ghost mapping(address => mapping(address => mathint)) coreRedeemedG;
+
+function recordedBorrowingPower(address account) returns (uint256, uint256, uint256) {
+    uint256 code;
+    uint256 liquidity;
+    uint256 shortfall;
+    if (!safetyCheckedG) {
+        safetyCheckedG = true;
+        accruedAtFirstCheckG = coreFreshG[watchedMarketG];
+    }
+    code, liquidity, shortfall = coreBorrowingPower(account);
+    return (code, liquidity, shortfall);
+}
+
+/// Watches one market from the start of the rule
+function watchFirstCheck(address market) {
+    // Bookkeeping of the model, not contract state
+    require !safetyCheckedG && watchedMarketG == market;
+}
 
 function looseFlashLend(
     address caller, address onBehalf, address receiver, address vToken, uint256 amount

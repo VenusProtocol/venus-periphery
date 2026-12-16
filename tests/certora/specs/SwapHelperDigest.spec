@@ -6,6 +6,9 @@ import "../helpers/SwapHelperCheckSummary.spec";
  *
  * The last EIP-712 step is written as a hash of the domain separator and the struct hash, without the fixed "\x19\x01"
  * prefix. As usual for the Prover, two different inputs never hash to the same value.
+ *
+ * Limits: the rules cover lists of at most 3 calls (`loop_iter` in the conf), each call and the signature at most 224
+ * bytes long (the Prover's default bound on hashed data). A valid signature is always 65 bytes.
  */
 
 methods {
@@ -13,6 +16,8 @@ methods {
 
     function ECDSA.toTypedDataHash(bytes32 domainSeparator, bytes32 structHash) internal returns (bytes32)
         => typedDataHash(domainSeparator, structHash);
+
+    unresolved external in _._ => DISPATCH [] default HAVOC_ECF;
 }
 
 function typedDataHash(bytes32 domainSeparator, bytes32 structHash) returns bytes32 {

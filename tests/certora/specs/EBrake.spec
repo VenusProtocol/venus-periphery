@@ -1,4 +1,5 @@
 import "../helpers/EBrakeOwner.spec";
+import "../helpers/InitializeOnce.spec";
 import "../helpers/EBrakeSummary.spec";
 
 /*
@@ -17,6 +18,8 @@ methods {
 
 use rule accessManagerChangesOnlyByOwner;
 use rule accessManagerChangesOnlyByOwnerSatisfy;
+use rule initializeRunsOnce;
+use rule initializeRunsOnceSatisfy;
 
 definition isFactorReset(method f) returns bool =
     f.selector == sig:resetCFSnapshot(address).selector
@@ -320,6 +323,43 @@ rule batchSharesOneComptrollerSatisfy(
 ) {
     batch(e, kind, markets, caps, actions);
     satisfy kind == 0 && markets.length == 3 && markets[0] != markets[1] && markets[1] != markets[2];
+}
+
+/// Whether a later entry of the batch names the same market as entry `i`, in a batch of up to 3
+definition isNamedLater(address[] markets, uint256 i) returns bool =
+    (i < 1 && markets.length > 1 && markets[1] == markets[i])
+    || (i < 2 && markets.length > 2 && markets[2] == markets[i]);
+
+/// After a cap batch every market in it has the cap asked for it on its own comptroller, also when the cap already had
+/// that value and the comptroller is not called. The comptrollers write the list in order, so for a market named more
+/// than once its last entry counts (EBrake.sol:270, :304)
+rule capBatchSetsEveryCap(env e, bool isSupply, address[] markets, uint256[] caps, uint256 i) {
+    // Any one entry that is the last to name its market
+    require i < markets.length && !isNamedLater(markets, i);
+    if (isSupply) {
+        setMarketSupplyCaps(e, markets, caps);
+    } else {
+        setMarketBorrowCaps(e, markets, caps);
+    }
+    assert liveCap(isSupply, markets[i]) == caps[i];
+}
+
+/// Three supply caps: one stays equal, and one market is named twice and ends at its second cap
+rule capBatchSetsEveryCapSatisfy(env e, address[] markets, uint256[] caps) {
+    uint256 first0 = liveCap(true, markets[0]);
+    uint256 second0 = liveCap(true, markets[1]);
+    setMarketSupplyCaps(e, markets, caps);
+    satisfy markets.length == 3 && markets[0] != markets[1] && markets[2] == markets[1]
+        && caps[0] == first0 && caps[1] < caps[2] && caps[2] < second0 && liveCap(true, markets[1]) == caps[2];
+}
+
+/// Borrow caps of two markets on a comptroller other than COMPTROLLER, both lowered
+rule capBatchSetsEveryCapBorrowSatisfy(env e, address[] markets, uint256[] caps) {
+    uint256 first0 = liveCap(false, markets[0]);
+    uint256 second0 = liveCap(false, markets[1]);
+    setMarketBorrowCaps(e, markets, caps);
+    satisfy markets.length == 2 && markets[0] != markets[1] && ownComptroller(markets[0]) != COMPTROLLER()
+        && caps[0] != 0 && liveCap(false, markets[0]) < first0 && liveCap(false, markets[1]) < second0;
 }
 
 // ---------------------------------------------------------------- recorded factors

@@ -61,6 +61,69 @@ rule noShortfallBeforeAnEnterSatisfy(env e, method f, calldataarg args, address 
     satisfy !member0 && coreMemberG[e.msg.sender][market] && flashMarketG != 0 && flashAmountG != 0;
 }
 
+// ---------------------------------------------------------------- interest before the first check
+
+/// `enterSingleAssetLeverage` has accrued its market when it first checks the caller's liquidity, so the check never
+/// reads that market's old interest (LeverageStrategiesManager.sol:103, :106). An accrual that returns an error code
+/// leaves the market as it was, so ignoring the code would break this too (LeverageStrategiesManager.sol:827)
+rule enterSingleAssetAccruesBeforeTheFirstCheck(env e, address market, uint256 seed, uint256 flash) {
+    watchFirstCheck(market);
+    enterSingleAssetLeverage(e, market, seed, flash);
+    assert safetyCheckedG && accruedAtFirstCheckG;
+}
+
+/// The market was not accrued yet when the call started
+rule enterSingleAssetAccruesBeforeTheFirstCheckSatisfy(env e, address market, uint256 seed, uint256 flash) {
+    watchFirstCheck(market);
+    bool accrued0 = coreFreshG[market];
+    enterSingleAssetLeverage(e, market, seed, flash);
+    satisfy !accrued0 && accruedAtFirstCheckG && seed != 0 && flashFeeG != 0;
+}
+
+/// `enterLeverage` has accrued both of its markets when it first checks the caller's liquidity
+/// (LeverageStrategiesManager.sol:156, :157, :160)
+rule enterLeverageAccruesBeforeTheFirstCheck(
+    env e, address collateral, uint256 seed, address borrowed, uint256 flash, uint256 minOut, bytes data, address market
+) {
+    // Either market of the operation
+    require market == collateral || market == borrowed;
+    watchFirstCheck(market);
+    enterLeverage(e, collateral, seed, borrowed, flash, minOut, data);
+    assert safetyCheckedG && accruedAtFirstCheckG;
+}
+
+/// Neither market was accrued yet when the call started
+rule enterLeverageAccruesBeforeTheFirstCheckSatisfy(
+    env e, address collateral, uint256 seed, address borrowed, uint256 flash, uint256 minOut, bytes data
+) {
+    watchFirstCheck(borrowed);
+    bool accrued0 = coreFreshG[collateral] || coreFreshG[borrowed];
+    enterLeverage(e, collateral, seed, borrowed, flash, minOut, data);
+    satisfy !accrued0 && accruedAtFirstCheckG && seed != 0 && flashFeeG != 0;
+}
+
+/// `enterLeverageFromBorrow` has accrued both of its markets when it first checks the caller's liquidity
+/// (LeverageStrategiesManager.sol:215, :216, :219)
+rule enterFromBorrowAccruesBeforeTheFirstCheck(
+    env e, address collateral, address borrowed, uint256 seed, uint256 flash, uint256 minOut, bytes data, address market
+) {
+    // Either market of the operation
+    require market == collateral || market == borrowed;
+    watchFirstCheck(market);
+    enterLeverageFromBorrow(e, collateral, borrowed, seed, flash, minOut, data);
+    assert safetyCheckedG && accruedAtFirstCheckG;
+}
+
+/// Neither market was accrued yet when the call started
+rule enterFromBorrowAccruesBeforeTheFirstCheckSatisfy(
+    env e, address collateral, address borrowed, uint256 seed, uint256 flash, uint256 minOut, bytes data
+) {
+    watchFirstCheck(borrowed);
+    bool accrued0 = coreFreshG[collateral] || coreFreshG[borrowed];
+    enterLeverageFromBorrow(e, collateral, borrowed, seed, flash, minOut, data);
+    satisfy !accrued0 && accruedAtFirstCheckG && seed != 0 && flashFeeG != 0;
+}
+
 // ---------------------------------------------------------------- supported markets
 
 /// Calls the operation with two markets picked by `kind`, and says whether it reverted
@@ -324,6 +387,88 @@ rule enterFromBorrowAddsTheFlashLoanAsDebtSatisfy(
     mathint debt0 = coreDebtG[borrowed][e.msg.sender];
     enterLeverageFromBorrow(e, collateral, borrowed, seed, flash, minOut, data);
     satisfy debt0 != 0 && seed != 0 && flashFeeG != 0 && swapOutG != 0;
+}
+
+// ---------------------------------------------------------------- minted vTokens
+
+/// An enter mints vTokens of any market to the caller only, never to the manager, the swap helper or anyone else
+/// (LeverageStrategiesManager.sol:446, :497, :550)
+rule enterMintsOnlyToTheCaller(env e, method f, calldataarg args, address vToken, address account)
+    filtered { f -> f.contract == currentContract && isEnter(f) }
+{
+    // Scenario under test: any account but the caller
+    require account != e.msg.sender;
+    mathint minted0 = coreMintedG[vToken][account];
+    f(e, args);
+    assert coreMintedG[vToken][account] == minted0;
+}
+
+rule enterMintsOnlyToTheCallerSatisfy(env e, method f, calldataarg args, address vToken)
+    filtered { f -> f.contract == currentContract && isEnter(f) }
+{
+    mathint minted0 = coreMintedG[vToken][e.msg.sender];
+    f(e, args);
+    satisfy coreMintedG[vToken][e.msg.sender] > minted0 && flashFeeG != 0;
+}
+
+/// After an enter the caller holds all the vTokens minted for it, the swap helper gained none, and the manager gained
+/// none but what the swap itself paid in that vToken (LeverageStrategiesManager.sol:446, :497, :550)
+rule enterLeavesTheVTokensWithTheCaller(env e, method f, calldataarg args, address vToken)
+    filtered { f -> f.contract == currentContract && isEnter(f) }
+{
+    noSwapYet();
+    // The caller is a user: not the manager or the swap helper
+    require e.msg.sender != currentContract && e.msg.sender != swapHelperModel;
+    // No Core market has another Core market's vToken as its underlying
+    require forall address market. coreUnderlyingG[market] != vToken;
+    mathint minted0 = coreMintedG[vToken][e.msg.sender];
+    mathint caller0 = tokenBalanceG[vToken][e.msg.sender];
+    mathint manager0 = tokenBalanceG[vToken][currentContract];
+    mathint helper0 = tokenBalanceG[vToken][swapHelperModel];
+
+    f(e, args);
+
+    assert tokenBalanceG[vToken][e.msg.sender] == caller0 + coreMintedG[vToken][e.msg.sender] - minted0;
+    assert tokenBalanceG[vToken][currentContract] == manager0 + swapPaid(vToken);
+    assert tokenBalanceG[vToken][swapHelperModel] <= helper0;
+}
+
+rule enterLeavesTheVTokensWithTheCallerSatisfy(env e, method f, calldataarg args, address vToken)
+    filtered { f -> f.contract == currentContract && isEnter(f) }
+{
+    mathint caller0 = tokenBalanceG[vToken][e.msg.sender];
+    mathint manager0 = tokenBalanceG[vToken][currentContract];
+    f(e, args);
+    satisfy e.msg.sender != currentContract && e.msg.sender != swapHelperModel && vToken != coreUnderlyingG[vToken]
+        && tokenBalanceG[vToken][e.msg.sender] > caller0 && tokenBalanceG[vToken][currentContract] == manager0;
+}
+
+// ---------------------------------------------------------------- allowances
+
+/// No operation raises an allowance the manager gives, for any token and spender. The manager starts with none, so none
+/// is left between operations (LeverageStrategiesManager.sol:444, :495, :548, :599, :642, :678, :709, :816)
+rule operationLeavesNoAllowance(env e, method f, calldataarg args, address token, address spender)
+    filtered { f -> isOperation(f) }
+{
+    // The manager is not a market
+    require !coreListedG[currentContract];
+    uint256 allowed0 = tokenAllowanceG[token][currentContract][spender];
+    f(e, args);
+    // No token has 2^256 - 1 units in one account. That amount is the only one a transfer takes without spending the
+    // allowance
+    require tokenBalanceG[token][spender] != max_uint256;
+    assert tokenAllowanceG[token][currentContract][spender] <= allowed0;
+}
+
+/// The flash loaned market pulled its fee, and an older allowance to it ends at 0
+rule operationLeavesNoAllowanceSatisfy(env e, method f, calldataarg args, address token, address spender)
+    filtered { f -> isOperation(f) }
+{
+    uint256 allowed0 = tokenAllowanceG[token][currentContract][spender];
+    f(e, args);
+    satisfy !coreListedG[currentContract] && tokenBalanceG[token][spender] != max_uint256
+        && spender == flashMarketG && token == coreUnderlyingG[spender] && flashFeeG != 0
+        && allowed0 != 0 && tokenAllowanceG[token][currentContract][spender] == 0;
 }
 
 // ---------------------------------------------------------------- surplus goes to the caller

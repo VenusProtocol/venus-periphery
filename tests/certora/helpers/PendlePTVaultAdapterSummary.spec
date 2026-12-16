@@ -11,7 +11,8 @@ using PendleRouterModel as pendleRouter;
  * - Router: reverts, or pulls any part of the allowance the adapter gave it, in any token. A buy delivers any amount
  *   of PT to the receiver and leaves any amount of SY and native BNB with the adapter. A sale pays any amount of any
  *   token to the receiver. The amount it reports is any value, since a custom limit router can misreport it. It does
- *   not call back into the adapter other than by sending BNB.
+ *   not call back into the adapter other than by sending BNB. The output token and the minimum it is asked for are
+ *   only recorded: what it pays is not tied to them.
  * - The pull of the user's input may deliver less than asked (`pullFeeG`), as a fee token would.
  */
 
@@ -20,10 +21,11 @@ methods {
     function _.readTokens() external => pendleTokens(calledContract) expect (address, address, address);
     function _.expiry() external => pendleExpiryG[calledContract] expect uint256;
 
-    function _.routerBuysPt(address caller, address receiver, address market) external
-        => routerBuysPt(caller, receiver, market) expect (uint256, uint256);
-    function _.routerSellsPt(address caller, address receiver, address source, uint256 ptIn) external
-        => routerSellsPt(caller, receiver, source, ptIn) expect uint256;
+    function _.routerBuysPt(address caller, address receiver, address market, uint256 minPtOut) external
+        => routerBuysPt(caller, receiver, market, minPtOut) expect (uint256, uint256);
+    function _.routerSellsPt(
+        address caller, address receiver, address source, uint256 ptIn, address tokenOut, uint256 minTokenOut
+    ) external => routerSellsPt(caller, receiver, source, ptIn, tokenOut, minTokenOut) expect uint256;
 
     function SafeERC20.safeTransferFrom(address token, address from, address to, uint256 amount) internal
         => pullInput(token, executingContract, from, to, amount);
@@ -48,6 +50,9 @@ ghost address routerReceiverG;
 /// The Pendle market, or the YT on a redemption at maturity
 ghost address routerSourceG;
 ghost uint256 routerPtInG;
+/// The smallest output the router was asked for, and on a sale the token it was asked to pay in
+ghost uint256 routerMinOutG;
+ghost address routerAskedTokenG;
 ghost uint256 routerPulledG;
 ghost uint256 routerPtOutG;
 ghost uint256 routerSyOutG;
@@ -78,7 +83,7 @@ function routerPulls(address caller) {
     routerPulledG = pulled;
 }
 
-function routerBuysPt(address caller, address receiver, address market) returns (uint256, uint256) {
+function routerBuysPt(address caller, address receiver, address market, uint256 minPtOut) returns (uint256, uint256) {
     uint256 ptOut;
     uint256 syOut;
     uint256 nativeOut;
@@ -88,13 +93,16 @@ function routerBuysPt(address caller, address receiver, address market) returns 
     tokenTransfer(pendleSyG[market], pendleRouter, caller, syOut);
     routerReceiverG = receiver;
     routerSourceG = market;
+    routerMinOutG = minPtOut;
     routerPtOutG = ptOut;
     routerSyOutG = syOut;
     routerNativeOutG = nativeOut;
     return (nativeOut, reported);
 }
 
-function routerSellsPt(address caller, address receiver, address source, uint256 ptIn) returns uint256 {
+function routerSellsPt(
+    address caller, address receiver, address source, uint256 ptIn, address tokenOut, uint256 minTokenOut
+) returns uint256 {
     uint256 paid;
     uint256 reported;
     routerPulls(caller);
@@ -102,6 +110,8 @@ function routerSellsPt(address caller, address receiver, address source, uint256
     routerReceiverG = receiver;
     routerSourceG = source;
     routerPtInG = ptIn;
+    routerAskedTokenG = tokenOut;
+    routerMinOutG = minTokenOut;
     routerPaidG = paid;
     return reported;
 }

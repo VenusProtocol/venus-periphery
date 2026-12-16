@@ -1,8 +1,9 @@
 import "../helpers/RelativePositionManagerSummary.spec";
 
 /*
- * RelativePositionManager borrowing and principal withdrawal: the short amount stays within the borrow limit, the
- * account opens exactly that, and a withdrawal stays within the withdrawable amount and lowers the stored principal.
+ * RelativePositionManager borrowing, principal supply and withdrawal: the short amount stays within the borrow limit,
+ * the account opens exactly that, a supply raises the stored principal by what it minted and leaves no allowance, and a
+ * withdrawal stays within the withdrawable amount and lowers the stored principal.
  *
  * The borrow limit and the withdrawable amount are any value each time they are computed, and the last one is recorded.
  * Their formulas are in RelativePositionManagerCapitalMath.spec. Debt growth and the liquidity check inside the
@@ -139,6 +140,95 @@ rule scaleNeedsActivePositionSatisfy(
 ) {
     scalePosition(e, long, short, principal, amount, minOut, data);
     satisfy activeOf(e.msg.sender, long, short) && principal == 0;
+}
+
+// ---------------------------------------------------------------- principal supply
+
+/// Supplying raises stored principal by exactly the vTokens minted to the account, never zero. With one market for long
+/// and principal, it is first lowered to the account's balance if it was above it
+/// (RelativePositionManager.sol:1363, :1372 to :1375)
+rule supplyRaisesPrincipalByMint(env e, address long, address short, uint256 amount) {
+    requirePosition(e, long, short);
+    address account = accountOf(e.msg.sender, long, short);
+    address dsa = dsaOf(e.msg.sender, long, short);
+    mathint principal0 = principalOf(e.msg.sender, long, short);
+    mathint vTokens0 = tokenBalanceG[dsa][account];
+    mathint minted0 = coreMintedG[dsa][account];
+    supplyPrincipal(e, long, short, amount);
+    mathint minted = coreMintedG[dsa][account] - minted0;
+    assert minted > 0;
+    mathint start = dsa == long && principal0 > vTokens0 ? vTokens0 : principal0;
+    assert principalOf(e.msg.sender, long, short) == start + minted;
+}
+
+/// One market for both, vTokens seized before, and a mint of another number than the amount
+rule supplyRaisesPrincipalByMintSatisfy(env e, address long, address short, uint256 amount) {
+    requirePosition(e, long, short);
+    address account = accountOf(e.msg.sender, long, short);
+    mathint principal0 = principalOf(e.msg.sender, long, short);
+    mathint vTokens0 = tokenBalanceG[long][account];
+    supplyPrincipal(e, long, short, amount);
+    satisfy dsaOf(e.msg.sender, long, short) == long && principal0 > vTokens0 && vTokens0 != 0
+        && principalOf(e.msg.sender, long, short) != vTokens0 + amount;
+}
+
+/// Activation stores exactly the vTokens minted for the initial principal, never zero
+/// (RelativePositionManager.sol:823, :1372 to :1375)
+rule activationStoresMintedPrincipal(
+    env e, address long, address short, uint8 index, uint256 principal, uint256 leverage, uint256 amount,
+    uint256 minOut, bytes data, address account
+) {
+    address dsa = dsaVTokens(index);
+    // An inactive position stores no principal: it starts at zero and every deactivation clears it
+    // (`deactivationClearsPosition` in RelativePositionManagerDeactivate.spec)
+    require principalOf(e.msg.sender, long, short) == 0;
+    // No Core market is its own underlying
+    require coreUnderlyingG[dsa] != dsa;
+    mathint minted0 = coreMintedG[dsa][account];
+    activateAndOpenPosition(e, long, short, index, principal, leverage, amount, minOut, data);
+    // Picks the caller's account, which the call may have deployed
+    require accountOf(e.msg.sender, long, short) == account;
+    mathint minted = coreMintedG[dsa][account] - minted0;
+    assert minted > 0 && principalOf(e.msg.sender, long, short) == minted;
+}
+
+/// A first activation, and a mint of another number than the amount
+rule activationStoresMintedPrincipalSatisfy(
+    env e, address long, address short, uint8 index, uint256 principal, uint256 leverage, uint256 amount,
+    uint256 minOut, bytes data
+) {
+    address account0 = accountOf(e.msg.sender, long, short);
+    uint256 principal0 = principalOf(e.msg.sender, long, short);
+    activateAndOpenPosition(e, long, short, index, principal, leverage, amount, minOut, data);
+    satisfy account0 == 0 && principal0 == 0 && principalOf(e.msg.sender, long, short) != principal;
+}
+
+/// Opening, scaling, supplying and withdrawing leave no new allowance from the manager: the settlement market spends
+/// the one given for the principal in full (RelativePositionManager.sol:1369)
+rule supplyLeavesNoAllowance(
+    env e, method f, address long, address short, address token, address spender
+) filtered { f -> isUserCall(f) && !isCloseCall(f) && !isDeactivateCall(f) } {
+    // Holds before the first call, and after each one by this rule and `closeLeavesNoAllowance` in
+    // RelativePositionManagerClose.spec
+    require tokenAllowanceG[token][currentContract][spender] == 0;
+    // No token has a supply of 2^256 - 1, the one amount that counts as unlimited
+    require tokenBalanceG[token][e.msg.sender] != max_uint256;
+    userCall(e, f, long, short);
+    assert tokenAllowanceG[token][currentContract][spender] == 0;
+}
+
+/// Principal was supplied, in the three calls that can do so
+rule supplyLeavesNoAllowanceSatisfy(
+    env e, method f, address long, address short, address market, address account
+) filtered {
+    f -> isOpenCall(f) || f.selector == sig:supplyPrincipal(address,address,uint256).selector
+} {
+    address asset = coreUnderlyingG[market];
+    mathint minted0 = coreMintedG[market][account];
+    uint256 caller0 = tokenBalanceG[asset][e.msg.sender];
+    userCall(e, f, long, short);
+    satisfy coreMintedG[market][account] > minted0 && tokenBalanceG[asset][e.msg.sender] < caller0
+        && tokenAllowanceG[asset][currentContract][market] == 0;
 }
 
 // ---------------------------------------------------------------- principal withdrawal

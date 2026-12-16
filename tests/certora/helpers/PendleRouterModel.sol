@@ -13,14 +13,17 @@ interface IPendleLedger {
     function routerBuysPt(
         address caller,
         address receiver,
-        address market
+        address market,
+        uint256 minPtOut
     ) external returns (uint256 nativeBack, uint256 reported);
 
     function routerSellsPt(
         address caller,
         address receiver,
         address source,
-        uint256 ptIn
+        uint256 ptIn,
+        address tokenOut,
+        uint256 minTokenOut
     ) external returns (uint256 reported);
 }
 
@@ -33,7 +36,7 @@ contract PendleRouterModel {
     function swapExactTokenForPt(
         address receiver,
         address market,
-        uint256,
+        uint256 minPtOut,
         ApproxParams calldata,
         TokenInput calldata,
         LimitOrderData calldata
@@ -41,7 +44,8 @@ contract PendleRouterModel {
         (uint256 nativeBack, uint256 reported) = IPendleLedger(address(this)).routerBuysPt(
             msg.sender,
             receiver,
-            market
+            market,
+            minPtOut
         );
         adapter.transfer(nativeBack);
         return (reported, 0, 0);
@@ -51,18 +55,34 @@ contract PendleRouterModel {
         address receiver,
         address market,
         uint256 exactPtIn,
-        TokenOutput calldata,
+        TokenOutput calldata output,
         LimitOrderData calldata
     ) external returns (uint256, uint256, uint256) {
-        return (IPendleLedger(address(this)).routerSellsPt(msg.sender, receiver, market, exactPtIn), 0, 0);
+        uint256 reported = IPendleLedger(address(this)).routerSellsPt(
+            msg.sender,
+            receiver,
+            market,
+            exactPtIn,
+            output.tokenOut,
+            output.minTokenOut
+        );
+        return (reported, 0, 0);
     }
 
     function redeemPyToToken(
         address receiver,
         address yt,
         uint256 netPyIn,
-        TokenOutput calldata
+        TokenOutput calldata output
     ) external returns (uint256, uint256) {
-        return (IPendleLedger(address(this)).routerSellsPt(msg.sender, receiver, yt, netPyIn), 0);
+        uint256 reported = IPendleLedger(address(this)).routerSellsPt(
+            msg.sender,
+            receiver,
+            yt,
+            netPyIn,
+            output.tokenOut,
+            output.minTokenOut
+        );
+        return (reported, 0);
     }
 }

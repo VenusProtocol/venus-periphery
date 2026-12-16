@@ -170,7 +170,51 @@ rule ownerCallsRejectOtherCallersSatisfy(env e, method f, calldataarg args) filt
     satisfy !lastReverted && !aclAllowedG[e.msg.sender];
 }
 
+/// After one `initialize`, another one reverts whoever calls it (RelativePositionManager.sol:102)
+rule initializeRunsOnce(env e1, env e2, address acm1, address acm2) {
+    initialize(e1, acm1);
+    // The manager runs behind a proxy, which has code from the end of its own deployment on
+    require nativeCodesize[currentContract] != 0;
+    initialize@withrevert(e2, acm2);
+    assert lastReverted;
+}
+
+rule initializeRunsOnceSatisfy(env e, address acm) {
+    uint8 version = currentContract._initialized;
+    initialize(e, acm);
+    satisfy version == 0 && currentContract._initialized != 0;
+}
+
 // ---------------------------------------------------------------- pause
+
+definition isPartialPause(method f) returns bool = f.selector == sig:partialPause().selector;
+definition isPartialUnpause(method f) returns bool = f.selector == sig:partialUnpause().selector;
+definition isCompletePause(method f) returns bool = f.selector == sig:completePause().selector;
+definition isCompleteUnpause(method f) returns bool = f.selector == sig:completeUnpause().selector;
+
+/// Each pause and unpause call leaves its own flag on or off and the other flag as it was, and no other function that
+/// can write changes either flag (RelativePositionManager.sol:128, :138, :148, :158)
+rule pauseFlagsFollowTheirCalls(env e, method f, calldataarg args) filtered {
+    f -> f.contract == currentContract && !f.isView
+} {
+    bool partial0 = isPartiallyPaused();
+    bool complete0 = isCompletelyPaused();
+    f(e, args);
+    assert isPartiallyPaused() == (isPartialPause(f) || (partial0 && !isPartialUnpause(f)));
+    assert isCompletelyPaused() == (isCompletePause(f) || (complete0 && !isCompleteUnpause(f)));
+}
+
+/// Each of the four calls flips its flag while the other flag is on
+rule pauseFlagsFollowTheirCallsSatisfy(env e, method f, calldataarg args) filtered {
+    f -> isPartialPause(f) || isPartialUnpause(f) || isCompletePause(f) || isCompleteUnpause(f)
+} {
+    bool partial0 = isPartiallyPaused();
+    bool complete0 = isCompletelyPaused();
+    f(e, args);
+    satisfy (isPartialPause(f) || isPartialUnpause(f))
+        ? (isPartiallyPaused() != partial0 && complete0)
+        : (isCompletelyPaused() != complete0 && partial0);
+}
 
 /// User functions that stay open under a partial pause
 definition isOpenUnderPartialPause(method f) returns bool =

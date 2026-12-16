@@ -35,7 +35,6 @@ methods {
     function _.treasuryPercent() external => coreTreasuryPercentG expect uint256;
     function _.approvedDelegates(address owner, address delegate) external => coreDelegateG[owner][delegate] expect bool;
     function _.checkMembership(address account, address vToken) external => coreMemberG[account][vToken] expect bool;
-    function _.getBorrowingPower(address account) external => coreBorrowingPower(account) expect (uint256, uint256, uint256);
 }
 
 persistent ghost mapping(address => address) coreUnderlyingG;

@@ -1,8 +1,8 @@
 import "../helpers/RelativePositionManagerSummary.spec";
 
 /*
- * RelativePositionManager closes: which checks see which amounts, what the account is told to repay and redeem, and the
- * state a full close leaves.
+ * RelativePositionManager closes: which checks see which amounts, what the account is told to repay and redeem, the
+ * state a full close leaves, what the legs do to the stored principal, and the allowances left behind.
  *
  * The tolerance band, the minimums against the closed debt and the repay amounts are computed by two internal functions
  * that RelativePositionManagerCloseMath.spec covers. Here each one may reject the close or return any repay amount, and
@@ -56,6 +56,18 @@ function checkLoss(
     checkedMinSecondG = minSecond;
     repayG = repay;
     return repay;
+}
+
+/// Any account, and two balances taken each time the code reads a position's settlement market: that account's vTokens
+/// of it, and the underlying held by the long market. The last such read of a partial close comes right before the
+/// second leg of a loss close, or right before the profit leg.
+persistent ghost address watchedAccountG;
+ghost mathint vTokensAtReadG;
+ghost mathint marketCashAtReadG;
+
+hook Sload address dsa currentContract.positions[KEY address user][KEY address long][KEY address short].dsaVToken {
+    vTokensAtReadG = tokenBalanceG[dsa][watchedAccountG];
+    marketCashAtReadG = tokenBalanceG[coreUnderlyingG[long]][long];
 }
 
 definition FULL() returns uint256 = 10000;
@@ -163,6 +175,61 @@ rule profitBecomesPrincipalSatisfy(
     closeWithProfit(e, long, short, fraction, longRepay, minRepay, data1, longProfit, minProfit, data2);
     satisfy dsa != long && longProfit != 0 && swapOutTokenG == coreUnderlyingG[dsa] && swapCountG > swaps0
         && swapOutG >= minProfit && minProfit != 0 && principalOf(e.msg.sender, long, short) > principal0;
+}
+
+/// With different markets, the profit leg takes exactly the profit amount of the long asset out of the long market,
+/// whatever the repay leg took before it (RelativePositionManager.sol:946, :1179)
+rule profitLegRedeemsProfitAmount(
+    env e, address long, address short, uint256 fraction, uint256 longRepay, uint256 minRepay, bytes data1,
+    uint256 longProfit, uint256 minProfit, bytes data2
+) {
+    requirePosition(e, long, short);
+    // Scenario under test: profit has to be swapped. A full close also redeems the long that is left over
+    require dsaOf(e.msg.sender, long, short) != long && longProfit != 0 && fraction != FULL();
+    // Scenario under test: the market pays out the whole amount, with no treasury cut
+    require coreTreasuryPercentG == 0;
+    closeWithProfit(e, long, short, fraction, longRepay, minRepay, data1, longProfit, minProfit, data2);
+    assert marketCashAtReadG - tokenBalanceG[coreUnderlyingG[long]][long] == longProfit;
+}
+
+/// After a repay leg of another size
+rule profitLegRedeemsProfitAmountSatisfy(
+    env e, address long, address short, uint256 fraction, uint256 longRepay, uint256 minRepay, bytes data1,
+    uint256 longProfit, uint256 minProfit, bytes data2
+) {
+    requirePosition(e, long, short);
+    closeWithProfit(e, long, short, fraction, longRepay, minRepay, data1, longProfit, minProfit, data2);
+    satisfy dsaOf(e.msg.sender, long, short) != long && fraction != FULL() && coreTreasuryPercentG == 0
+        && repayG != 0 && longRepay != 0 && longProfit != 0 && longRepay != longProfit;
+}
+
+/// With one market for long and principal, a partial close adds the profit amount to principal, as vTokens at the
+/// current exchange rate rounded down (RelativePositionManager.sol:946, :1175)
+rule sameMarketProfitBecomesPrincipal(
+    env e, address long, address short, uint256 fraction, uint256 longRepay, uint256 minRepay, bytes data1,
+    uint256 longProfit, uint256 minProfit, bytes data2
+) {
+    requirePosition(e, long, short);
+    address account = accountOf(e.msg.sender, long, short);
+    mathint principal0 = principalOf(e.msg.sender, long, short);
+    // Scenario under test. A full close makes every vToken principal: `fullProfitCloseLeavesNoLong`
+    require dsaOf(e.msg.sender, long, short) == long && longProfit != 0 && fraction != FULL();
+    // The close check first lowers principal to the account's balance: `valuationCapsPrincipal` in
+    // RelativePositionManagerDeactivate.spec
+    require principal0 <= tokenBalanceG[long][account];
+    closeWithProfit(e, long, short, fraction, longRepay, minRepay, data1, longProfit, minProfit, data2);
+    assert principalOf(e.msg.sender, long, short) == principal0 + longProfit * 10^18 / coreRateG[long];
+}
+
+rule sameMarketProfitBecomesPrincipalSatisfy(
+    env e, address long, address short, uint256 fraction, uint256 longRepay, uint256 minRepay, bytes data1,
+    uint256 longProfit, uint256 minProfit, bytes data2
+) {
+    requirePosition(e, long, short);
+    mathint principal0 = principalOf(e.msg.sender, long, short);
+    closeWithProfit(e, long, short, fraction, longRepay, minRepay, data1, longProfit, minProfit, data2);
+    satisfy dsaOf(e.msg.sender, long, short) == long && fraction != FULL() && repayG != 0 && longRepay != 0
+        && longRepay != longProfit && principal0 != 0 && principalOf(e.msg.sender, long, short) > principal0;
 }
 
 /// A full profit close goes through only when no short debt is left (RelativePositionManager.sol:1319)
@@ -404,4 +471,74 @@ rule fullLossCloseLeavesNoDebtSatisfy(
         e, long, short, fraction, longFirst, shortFirst, minFirst, data1, dsaSecond, minSecond, data2
     );
     satisfy fraction == FULL() && longFirst != 0 && repayG != 0 && coreDebtG[short][account] == 0;
+}
+
+/// With one market for both, a partial loss close lowers principal only by what the second leg burned, not the first. A
+/// full one ends with every vToken of the account as principal (RelativePositionManager.sol:1230 to :1261, :1326)
+rule lossCloseSharedPrincipalFallsBySecondLeg(
+    env e, address long, address short, uint256 fraction, uint256 longFirst, uint256 shortFirst, uint256 minFirst,
+    bytes data1, uint256 dsaSecond, uint256 minSecond, bytes data2
+) {
+    requirePosition(e, long, short);
+    address account = accountOf(e.msg.sender, long, short);
+    mathint principal0 = principalOf(e.msg.sender, long, short);
+    // Scenario under test
+    require dsaOf(e.msg.sender, long, short) == long;
+    // Picks the account whose balance is recorded
+    require watchedAccountG == account;
+    // The close check first lowers principal to the account's balance: `valuationCapsPrincipal` in
+    // RelativePositionManagerDeactivate.spec
+    require principal0 <= tokenBalanceG[long][account];
+    closeWithLoss(
+        e, long, short, fraction, longFirst, shortFirst, minFirst, data1, dsaSecond, minSecond, data2
+    );
+    mathint principal = principalOf(e.msg.sender, long, short);
+    mathint burned = vTokensAtReadG - tokenBalanceG[long][account];
+    assert fraction != FULL() => principal == (burned > principal0 ? 0 : principal0 - burned);
+    assert fraction == FULL() => principal == tokenBalanceG[long][account];
+}
+
+/// A partial close in two legs, with part of the principal left
+rule lossCloseSharedPrincipalFallsBySecondLegSatisfy(
+    env e, address long, address short, uint256 fraction, uint256 longFirst, uint256 shortFirst, uint256 minFirst,
+    bytes data1, uint256 dsaSecond, uint256 minSecond, bytes data2
+) {
+    requirePosition(e, long, short);
+    mathint principal0 = principalOf(e.msg.sender, long, short);
+    closeWithLoss(
+        e, long, short, fraction, longFirst, shortFirst, minFirst, data1, dsaSecond, minSecond, data2
+    );
+    satisfy dsaOf(e.msg.sender, long, short) == long && fraction != FULL() && longFirst != 0 && repayG != 0
+        && principalOf(e.msg.sender, long, short) < principal0 && principalOf(e.msg.sender, long, short) != 0;
+}
+
+// ---------------------------------------------------------------- allowances
+
+/// A close or deactivation leaves no new allowance from the manager: the market spends the one given for the profit
+/// in full (RelativePositionManager.sol:1193)
+rule closeLeavesNoAllowance(
+    env e, method f, address long, address short, address token, address spender
+) filtered { f -> isCloseCall(f) || isDeactivateCall(f) } {
+    // Holds before the first call, and after each one by this rule and `supplyLeavesNoAllowance` in
+    // RelativePositionManagerOpen.spec
+    require tokenAllowanceG[token][currentContract][spender] == 0;
+    userCall(e, f, long, short);
+    // No token has a supply of 2^256 - 1, the one amount that counts as unlimited
+    require swapOutG != max_uint256;
+    assert tokenAllowanceG[token][currentContract][spender] == 0;
+}
+
+/// Profit was supplied, in the two calls that can do so
+rule closeLeavesNoAllowanceSatisfy(
+    env e, method f, address long, address short, address market, address account
+) filtered {
+    f -> f.selector
+            == sig:closeWithProfit(address,address,uint256,uint256,uint256,bytes,uint256,uint256,bytes).selector
+        || f.selector == sig:closeWithProfitAndDeactivate(
+            address,address,IRelativePositionManager.CloseWithProfitParams).selector
+} {
+    mathint minted0 = coreMintedG[market][account];
+    userCall(e, f, long, short);
+    satisfy coreMintedG[market][account] > minted0 && swapOutG != 0 && swapOutTokenG == coreUnderlyingG[market]
+        && tokenAllowanceG[swapOutTokenG][currentContract][market] == 0;
 }

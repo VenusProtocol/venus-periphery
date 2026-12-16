@@ -1,7 +1,7 @@
 import "../helpers/PendlePTVaultAdapterSummary.spec";
 
 /*
- * Pendle adapter: the market registry, who can change it, who can pause and who can sweep.
+ * Pendle adapter: `initialize` runs once, the market registry, who can change it, who can pause and who can sweep.
  *
  * The registry is the `markets` mapping plus `marketList`. `listIndexG` remembers where each market was written in
  * the list. Everything the adapter calls is modelled in PendlePTVaultAdapterSummary.spec. The conf's
@@ -38,6 +38,23 @@ definition isOwnerCall(method f) returns bool =
     || f.selector == sig:transferOwnership(address).selector
     || f.selector == sig:renounceOwnership().selector
     || f.selector == sig:acceptOwnership().selector;
+
+// ---------------------------------------------------------------- initialize
+
+/// After one `initialize`, another one reverts whoever calls it (PendlePTVaultAdapter.sol:119)
+rule initializeRunsOnce(env e1, env e2, address acm1, address acm2) {
+    initialize(e1, acm1);
+    // Every later transaction finds the proxy's code in place (the proxy initializes itself in its constructor)
+    require nativeCodesize[currentContract] != 0;
+    initialize@withrevert(e2, acm2);
+    assert lastReverted;
+}
+
+rule initializeRunsOnceSatisfy(env e, address acm) {
+    uint8 version = currentContract._initialized;
+    initialize(e, acm);
+    satisfy version == 0 && currentContract._initialized != 0;
+}
 
 // ---------------------------------------------------------------- registry
 

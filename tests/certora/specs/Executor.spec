@@ -1,4 +1,5 @@
 import "../helpers/EBrakeOwner.spec";
+import "../helpers/InitializeOnce.spec";
 import "../helpers/EBrakeSummary.spec";
 
 using EBrake as eBrake;
@@ -25,6 +26,8 @@ methods {
 
 use rule accessManagerChangesOnlyByOwner;
 use rule accessManagerChangesOnlyByOwnerSatisfy;
+use rule initializeRunsOnce;
+use rule initializeRunsOnceSatisfy;
 
 persistent ghost mapping(address => bool) accrualRevertsG;
 persistent ghost mapping(address => uint256) marketRateG;
@@ -99,6 +102,28 @@ function handlerRuns(env e, mathint which, address market, IExecutor.CapType cap
     }
     handleBorrowCapExceeding@withrevert(e, market);
     return !lastReverted;
+}
+
+definition isHandler(method f) returns bool =
+    f.selector == sig:handleLTVAdjust(address,uint256).selector
+    || f.selector == sig:handleCapAdjust(address,IExecutor.CapType,uint256).selector
+    || f.selector == sig:handleSupplyCapExceeding(address).selector
+    || f.selector == sig:handleBorrowCapExceeding(address).selector;
+
+/// While a handler runs, all four handlers revert, so nothing a handler calls can enter one again
+/// (Executor.sol:80, :92, :124, :152)
+rule noReentry(env e, method f, calldataarg args) filtered { f -> isHandler(f) } {
+    // Scenario under test: a handler is running (2 is the guard's entered value)
+    require currentContract._status == 2;
+    f@withrevert(e, args);
+    assert lastReverted;
+}
+
+/// With the lock open the handler runs, and leaves it open
+rule noReentrySatisfy(env e, method f, calldataarg args) filtered { f -> isHandler(f) } {
+    uint256 status0 = currentContract._status;
+    f(e, args);
+    satisfy status0 == 1 && currentContract._status == 1;
 }
 
 /// Every handler reverts for a market that was never configured or is disabled (Executor.sol:207, :209)

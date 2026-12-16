@@ -6,7 +6,8 @@ import "../helpers/PendlePTVaultAdapterSummary.spec";
  * The adapter may already hold any token or native BNB when a call starts. The Core market, the Pendle market and the
  * router are modelled in PendlePTVaultAdapterSummary.spec; tokens are plain ERC20s. The token a user pays in or takes
  * out is any token, the PT, the SY and the vToken included. The conf's `optimistic_fallback` is about the plain BNB
- * refund to the user only: it cannot enter the adapter again, because every user call holds the reentrancy lock.
+ * refund to the user only: it cannot enter the adapter again, because every user call holds the reentrancy lock
+ * (`noReentry` below).
  */
 
 methods {
@@ -45,6 +46,22 @@ function flowSetup(env e, address market) {
     require vToken != pt && syOf(market) != pt;
     // No allowance to the router is left between calls: `noAllowanceIsLeft` below
     require tokenAllowanceG[routerInTokenG][currentContract][pendleRouter] == 0;
+}
+
+// ---------------------------------------------------------------- reentrancy lock
+
+/// While one user call runs, all four user calls revert (PendlePTVaultAdapter.sol:139, :188, :237, :271)
+rule noReentry(env e, method f, calldataarg args) filtered { f -> isUserCall(f) } {
+    // Scenario under test: a user call is running (2 is the guard's entered value)
+    require currentContract._status == 2;
+    f@withrevert(e, args);
+    assert lastReverted;
+}
+
+/// With the lock open the call goes through and opens the lock again
+rule noReentrySatisfy(env e, method f, calldataarg args) filtered { f -> isUserCall(f) } {
+    f(e, args);
+    satisfy currentContract._status == 1;
 }
 
 // ---------------------------------------------------------------- allowances
@@ -133,6 +150,24 @@ rule depositBuysForTheAdapterSatisfy(
     flowSetup(e, market);
     deposit(e, market, minPtOut, guess, input, limit);
     satisfy routerReceiverG == currentContract && routerSourceG == market && routerPtOutG != 0;
+}
+
+/// A token deposit asks the router for at least the user's minimum PT (PendlePTVaultAdapter.sol:414)
+rule depositAsksForTheUsersMinimum(
+    env e, address market, uint256 minPtOut, PendlePTVaultAdapter.ApproxParams guess,
+    PendlePTVaultAdapter.TokenInput input, PendlePTVaultAdapter.LimitOrderData limit
+) {
+    deposit(e, market, minPtOut, guess, input, limit);
+    assert routerMinOutG == minPtOut;
+}
+
+rule depositAsksForTheUsersMinimumSatisfy(
+    env e, address market, uint256 minPtOut, PendlePTVaultAdapter.ApproxParams guess,
+    PendlePTVaultAdapter.TokenInput input, PendlePTVaultAdapter.LimitOrderData limit
+) {
+    flowSetup(e, market);
+    deposit(e, market, minPtOut, guess, input, limit);
+    satisfy routerMinOutG == minPtOut && minPtOut > 1 && routerPtOutG == minPtOut;
 }
 
 /// All PT that a token deposit gets goes into the Core market, and the vTokens minted for it go to the user, who is
@@ -327,6 +362,24 @@ rule nativeDepositBuysForTheAdapterSatisfy(
     satisfy routerReceiverG == currentContract && routerSourceG == market && routerPtOutG != 0;
 }
 
+/// A BNB deposit asks the router for at least the user's minimum PT (PendlePTVaultAdapter.sol:444)
+rule nativeDepositAsksForTheUsersMinimum(
+    env e, address market, uint256 minPtOut, PendlePTVaultAdapter.ApproxParams guess,
+    PendlePTVaultAdapter.TokenInput input, PendlePTVaultAdapter.LimitOrderData limit
+) {
+    depositNative(e, market, minPtOut, guess, input, limit);
+    assert routerMinOutG == minPtOut;
+}
+
+rule nativeDepositAsksForTheUsersMinimumSatisfy(
+    env e, address market, uint256 minPtOut, PendlePTVaultAdapter.ApproxParams guess,
+    PendlePTVaultAdapter.TokenInput input, PendlePTVaultAdapter.LimitOrderData limit
+) {
+    flowSetup(e, market);
+    depositNative(e, market, minPtOut, guess, input, limit);
+    satisfy routerMinOutG == minPtOut && minPtOut > 1 && routerPtOutG == minPtOut;
+}
+
 /// All PT that a BNB deposit gets goes into the Core market, and the vTokens minted for it go to the user, who is
 /// told the exact nonzero number (PendlePTVaultAdapter.sol:208, :211, :460 to :468)
 rule nativeDepositMintsAllPtToTheUser(
@@ -507,6 +560,27 @@ rule withdrawSellsForTheUserSatisfy(
     satisfy held0 != 0 && routerPtInG != 0 && routerPaidG != 0 && routerReceiverG == e.msg.sender;
 }
 
+/// A withdrawal asks the router for the user's output token and at least the user's minimum of it
+/// (PendlePTVaultAdapter.sol:505 to :511)
+rule withdrawAsksForTheUsersMinimum(
+    env e, address market, uint256 vTokens, PendlePTVaultAdapter.TokenOutput output,
+    PendlePTVaultAdapter.LimitOrderData limit
+) {
+    withdraw(e, market, vTokens, output, limit);
+    assert routerMinOutG == output.minTokenOut;
+    assert routerAskedTokenG == output.tokenOut;
+}
+
+rule withdrawAsksForTheUsersMinimumSatisfy(
+    env e, address market, uint256 vTokens, PendlePTVaultAdapter.TokenOutput output,
+    PendlePTVaultAdapter.LimitOrderData limit
+) {
+    flowSetup(e, market);
+    withdraw(e, market, vTokens, output, limit);
+    satisfy routerMinOutG == output.minTokenOut && output.minTokenOut > 1 && output.tokenOut != 0
+        && routerPaidG == output.minTokenOut;
+}
+
 /// A withdrawal leaves every token and BNB balance of the adapter as it was (PendlePTVaultAdapter.sol:258)
 rule withdrawLeavesAdapterBalances(
     env e, address market, uint256 vTokens, PendlePTVaultAdapter.TokenOutput output,
@@ -646,6 +720,25 @@ rule redeemSellsForTheUserSatisfy(
     uint256 held0 = tokenBalanceG[ptOf(market)][currentContract];
     redeemAtMaturity(e, market, vTokens, output);
     satisfy held0 != 0 && routerPtInG != 0 && routerPaidG != 0 && routerReceiverG == e.msg.sender;
+}
+
+/// A redemption at maturity asks the router for the user's output token and at least the user's minimum of it
+/// (PendlePTVaultAdapter.sol:534 to :539)
+rule redeemAsksForTheUsersMinimum(
+    env e, address market, uint256 vTokens, PendlePTVaultAdapter.TokenOutput output
+) {
+    redeemAtMaturity(e, market, vTokens, output);
+    assert routerMinOutG == output.minTokenOut;
+    assert routerAskedTokenG == output.tokenOut;
+}
+
+rule redeemAsksForTheUsersMinimumSatisfy(
+    env e, address market, uint256 vTokens, PendlePTVaultAdapter.TokenOutput output
+) {
+    flowSetup(e, market);
+    redeemAtMaturity(e, market, vTokens, output);
+    satisfy routerMinOutG == output.minTokenOut && output.minTokenOut > 1 && output.tokenOut != 0
+        && routerPaidG == output.minTokenOut;
 }
 
 /// A redemption at maturity leaves every token and BNB balance of the adapter as it was (PendlePTVaultAdapter.sol:293)

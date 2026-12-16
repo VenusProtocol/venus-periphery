@@ -1,8 +1,8 @@
 import "../helpers/CoreChecks.spec";
 
 /*
- * PositionAccount: who may call it, what `initialize` sets, that its owner and markets never change, what it forwards
- * to LeverageStrategiesManager, and where dust goes.
+ * PositionAccount: who may call it, what `initialize` sets, that its owner and markets never change, who its delegates
+ * are, what it forwards to LeverageStrategiesManager, and where dust goes.
  *
  * A clone runs this code on its own storage, so the rules take the contract in any storage state.
  * LeverageStrategiesManager is replaced by a recorder of the arguments it gets. A target of `genericCalls` may change any other contract and any
@@ -87,6 +87,8 @@ function leverageCall(
 
 definition isInitialize(method f) returns bool = f.selector == sig:initialize(address,address,address).selector;
 
+definition isGenericCalls(method f) returns bool = f.selector == sig:genericCalls(address[],bytes[]).selector;
+
 // ---------------------------------------------------------------- who may call
 
 /// Every function that can write, except `initialize`, reverts for any caller but the manager (PositionAccount.sol:120)
@@ -122,6 +124,30 @@ rule initializeSetsFieldsAndDelegatesSatisfy(env e, address user, address longMa
     bool delegated = delegateAtG[COMPTROLLER()][currentContract][RELATIVE_POSITION_MANAGER()];
     initialize(e, user, longMarket, shortMarket);
     satisfy !delegated && longMarket != shortMarket && RELATIVE_POSITION_MANAGER() != LEVERAGE_MANAGER();
+}
+
+/// No call makes an address other than the two managers a delegate of the account, or changes a delegation of any other
+/// account, and no function but `initialize` changes a delegation at all (PositionAccount.sol:171, :172).
+/// `genericCalls` is not among the functions checked: governance chooses its targets and calldata, so it can call
+/// `updateDelegate` as the account with any delegate.
+rule onlyManagersBecomeDelegates(
+    env e, method f, calldataarg args, address comptroller, address account, address delegate
+) filtered { f -> f.contract == currentContract && !isGenericCalls(f) } {
+    bool delegated0 = delegateAtG[comptroller][account][delegate];
+    f(e, args);
+    bool managerOfThisAccount = comptroller == COMPTROLLER() && account == currentContract
+        && (delegate == RELATIVE_POSITION_MANAGER() || delegate == LEVERAGE_MANAGER());
+    assert !isInitialize(f) || !managerOfThisAccount => delegateAtG[comptroller][account][delegate] == delegated0;
+}
+
+/// Another address is a delegate of another account, and not of this one
+rule onlyManagersBecomeDelegatesSatisfy(env e, method f, calldataarg args, address account, address delegate)
+    filtered { f -> f.contract == currentContract && !f.isView && !isGenericCalls(f) }
+{
+    f(e, args);
+    satisfy delegate != RELATIVE_POSITION_MANAGER() && delegate != LEVERAGE_MANAGER()
+        && !delegateAtG[COMPTROLLER()][currentContract][delegate]
+        && account != currentContract && delegateAtG[COMPTROLLER()][account][delegate];
 }
 
 /// After one `initialize`, another one reverts whoever calls it

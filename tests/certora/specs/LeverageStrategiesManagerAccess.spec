@@ -1,8 +1,8 @@
 import "../helpers/LeverageStrategiesManagerSummary.spec";
 
 /*
- * LeverageStrategiesManager: who can start an operation, who can reach the flash loan callback, whose account and
- * tokens a call can touch, and who can sweep.
+ * LeverageStrategiesManager: one `initialize`, who can start an operation, who can reach the flash loan callback,
+ * the lock on the callback and the sweep, whose account and tokens a call can touch, and who can sweep.
  *
  * Runs with the real callback inside a modelled Core flash loan. The transient fields hold any value when a rule
  * starts, as they would after an earlier operation in the same transaction.
@@ -16,6 +16,10 @@ methods {
 definition isCallback(method f) returns bool =
     f.selector == sig:executeOperation(address[],uint256[],uint256[],address,address,bytes).selector;
 
+/// The two functions with the reentrancy lock
+definition isLocked(method f) returns bool = f.contract == currentContract
+    && (isCallback(f) || f.selector == sig:sweepToken(address).selector);
+
 /// Every state changing function of the manager except the callback, which has its own rules below and reverts for any
 /// caller but the comptroller
 definition isDirectCall(method f) returns bool = f.contract == currentContract && !f.isView && !isCallback(f);
@@ -23,6 +27,23 @@ definition isDirectCall(method f) returns bool = f.contract == currentContract &
 /// An ordinary wallet: not the manager, the swap helper or a market
 function isWallet(address account) returns bool {
     return account != currentContract && account != swapHelperModel && !coreListedG[account];
+}
+
+// ---------------------------------------------------------------- initialize
+
+/// After one `initialize`, another one reverts whoever calls it (LeverageStrategiesManager.sol:87)
+rule initializeRunsOnce(env e1, env e2) {
+    initialize(e1);
+    // Every later transaction finds the proxy's code in place
+    require nativeCodesize[currentContract] != 0;
+    initialize@withrevert(e2);
+    assert lastReverted;
+}
+
+rule initializeRunsOnceSatisfy(env e) {
+    uint8 version = currentContract._initialized;
+    initialize(e);
+    satisfy version == 0 && currentContract._initialized != 0 && owner() == e.msg.sender;
 }
 
 // ---------------------------------------------------------------- delegation
@@ -159,6 +180,24 @@ rule outsideFlashLoanCannotReachTheManagerSatisfy(
 ) {
     flashLoanModel.executeFlashLoan@withrevert(e, onBehalf, currentContract, vTokens, amounts, data);
     satisfy !lastReverted && e.msg.sender == currentContract && amounts[0] != 0;
+}
+
+// ---------------------------------------------------------------- lock
+
+/// The callback and the sweep revert while either of them is running, for any caller
+/// (LeverageStrategiesManager.sol:366, :409)
+rule callbackAndSweepRejectReentry(env e, method f, calldataarg args) filtered { f -> isLocked(f) } {
+    // Scenario under test: a locked function is running (ReentrancyGuardUpgradeable `_ENTERED`)
+    require currentContract._status == 2;
+    f@withrevert(e, args);
+    assert lastReverted;
+}
+
+/// With the lock open both go through, and leave it open again
+rule callbackAndSweepRejectReentrySatisfy(env e, method f, calldataarg args) filtered { f -> isLocked(f) } {
+    uint256 status0 = currentContract._status;
+    f@withrevert(e, args);
+    satisfy !lastReverted && status0 == 1 && currentContract._status == 1;
 }
 
 // ---------------------------------------------------------------- other accounts

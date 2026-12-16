@@ -1,23 +1,44 @@
 import "../helpers/SwapHelperCheckSummary.spec";
 
 /*
- * SwapHelper: salts are used once, what `multicall` rejects, what it calls, and who can use the other functions.
+ * SwapHelper: salts are used once, what `multicall` rejects, what it and `genericCall` call, the reentrancy lock, and
+ * who can use the other functions.
  *
  * The digest is any value here, since none of these rules reads it; SwapHelperDigest.spec runs the real one. Outside
- * code and signatures are in SwapHelperCheckSummary.spec.
+ * code and signatures are in SwapHelperCheckSummary.spec. SwapHelperHarness.sol only adds views.
+ *
+ * Calldata: the Prover's call hook gives a call's target, value and data length, not its data. The content is followed
+ * by running the real `sweep` whenever the data SwapHelper sends to itself is an encoded `sweep`; every other call
+ * returns anything or reverts.
+ *
+ * Limits: the rules cover lists of at most 4 calls (`loop_iter` in the conf), the length of a real swap list. The
+ * calls can have any length. Signatures go up to 224 bytes; a valid one is always 65.
  */
 
 methods {
-    function _hashMulticall(address, bytes[] calldata, uint256, bytes32) internal returns (bytes32) => NONDET;
+    function sweepInList(bytes[], uint256) external returns (address, address) envfree;
+    function sweepInData(bytes) external returns (address, address) envfree;
+
+    function SwapHelper._hashMulticall(address, bytes[] calldata, uint256, bytes32) internal returns (bytes32)
+        => NONDET;
+
+    unresolved external in _._ => DISPATCH [SwapHelperHarness.sweep(address, address)] default HAVOC_ECF;
 }
 
 /// Calls SwapHelper's own code made: how many, whether one went elsewhere or carried BNB, whether one failed
 persistent ghost mathint callsMadeG;
 persistent ghost bool calledElsewhereG;
 persistent ghost bool callFailedG;
+/// Data length of each of these calls, by position, and the last target and value
+persistent ghost mapping(mathint => uint256) callLengthG;
+persistent ghost address callTargetG;
+persistent ghost uint256 callValueG;
 
 hook CALL(uint g, address target, uint value, uint argsOffset, uint argsLength, uint retOffset, uint retLength) uint rc {
     if (executingContract == currentContract) {
+        callLengthG[callsMadeG] = argsLength;
+        callTargetG = target;
+        callValueG = value;
         callsMadeG = callsMadeG + 1;
         if (target != currentContract || value != 0) {
             calledElsewhereG = true;
@@ -95,6 +116,139 @@ rule multicallCallsOnlyItselfAndAllSucceedSatisfy(
     require callsMadeG == 0;
     multicall(e, calls, deadline, salt, signature);
     satisfy callsMadeG == 2;
+}
+
+/// The call at each position carries data of exactly that list entry's length (SwapHelper.sol:166)
+rule multicallSendsEachEntryAtItsLength(
+    env e, bytes[] calls, uint256 deadline, bytes32 salt, bytes signature, uint256 i
+) {
+    // Start of the count
+    require callsMadeG == 0;
+    // Scenario under test: one position of the list
+    require i < calls.length;
+    uint256 length = calls[i].length;
+    multicall(e, calls, deadline, salt, signature);
+    assert callLengthG[i] == length;
+}
+
+/// Two entries of different lengths
+rule multicallSendsEachEntryAtItsLengthSatisfy(
+    env e, bytes[] calls, uint256 deadline, bytes32 salt, bytes signature
+) {
+    // Start of the count
+    require callsMadeG == 0;
+    multicall(e, calls, deadline, salt, signature);
+    satisfy calls.length == 2 && callLengthG[0] == 68 && callLengthG[1] == 100;
+}
+
+/// A list of two `sweep` calls runs both, each with its own arguments and in list order: the first receiver gets the
+/// whole balance of its token, and the second gets nothing when it names the same token (SwapHelper.sol:165 to :172)
+rule multicallRunsEachEntryInOrder(env e, bytes[] calls, uint256 deadline, bytes32 salt, bytes signature) {
+    address token1; address to1;
+    address token2; address to2;
+    // Scenario under test: two entries, both `sweep`, that pay someone other than SwapHelper
+    require calls.length == 2;
+    token1, to1 = sweepInList(calls, 0);
+    token2, to2 = sweepInList(calls, 1);
+    require to1 != currentContract && to2 != currentContract;
+    uint256 held1 = tokenBalanceG[token1][currentContract];
+    uint256 held2 = tokenBalanceG[token2][currentContract];
+    uint256 before1 = tokenBalanceG[token1][to1];
+    uint256 before2 = tokenBalanceG[token2][to2];
+
+    multicall(e, calls, deadline, salt, signature);
+
+    assert tokenBalanceG[token1][to1] == before1 + held1;
+    assert tokenBalanceG[token2][to2]
+        == before2 + (token1 != token2 ? to_mathint(held2) : to1 == to2 ? to_mathint(held1) : 0);
+}
+
+/// Two tokens go to two receivers
+rule multicallRunsEachEntryInOrderTwoTokensSatisfy(
+    env e, bytes[] calls, uint256 deadline, bytes32 salt, bytes signature
+) {
+    address token1; address to1;
+    address token2; address to2;
+    require calls.length == 2;
+    token1, to1 = sweepInList(calls, 0);
+    token2, to2 = sweepInList(calls, 1);
+    uint256 before1 = tokenBalanceG[token1][to1];
+    uint256 before2 = tokenBalanceG[token2][to2];
+    multicall(e, calls, deadline, salt, signature);
+    satisfy token1 != token2 && to1 != to2
+        && tokenBalanceG[token1][to1] > before1 && tokenBalanceG[token2][to2] > before2;
+}
+
+/// One token, two receivers: the first one is paid
+rule multicallRunsEachEntryInOrderOneTokenSatisfy(
+    env e, bytes[] calls, uint256 deadline, bytes32 salt, bytes signature
+) {
+    address token1; address to1;
+    address token2; address to2;
+    require calls.length == 2;
+    token1, to1 = sweepInList(calls, 0);
+    token2, to2 = sweepInList(calls, 1);
+    uint256 before1 = tokenBalanceG[token1][to1];
+    multicall(e, calls, deadline, salt, signature);
+    satisfy token1 == token2 && to1 != to2 && tokenBalanceG[token1][to1] > before1;
+}
+
+/// While a multicall runs, another one reverts. `sweep`, `genericCall` and `approveMax` have no lock, since the running
+/// multicall calls them (SwapHelper.sol:142)
+rule multicallCannotBeReentered(env e, bytes[] calls, uint256 deadline, bytes32 salt, bytes signature) {
+    // Scenario under test: a multicall is running (2 is the guard's entered value)
+    require currentContract._status == 2;
+    multicall@withrevert(e, calls, deadline, salt, signature);
+    assert lastReverted;
+}
+
+/// With the lock open the call goes through and opens the lock again
+rule multicallCannotBeReenteredSatisfy(env e, bytes[] calls, uint256 deadline, bytes32 salt, bytes signature) {
+    multicall(e, calls, deadline, salt, signature);
+    satisfy currentContract._status == 1;
+}
+
+// ---------------------------------------------------------------- genericCall
+
+/// A `genericCall` that goes through made one call, to the given target, without BNB, with data of the given length,
+/// and that call did not fail (SwapHelper.sol:186)
+rule genericCallCallsTheTargetAndSucceeds(env e, address target, bytes data) {
+    // Start of the count
+    require callsMadeG == 0 && !callFailedG;
+    genericCall(e, target, data);
+    assert callsMadeG == 1;
+    assert !callFailedG;
+    assert callTargetG == target && callValueG == 0;
+    assert callLengthG[0] == data.length;
+}
+
+rule genericCallCallsTheTargetAndSucceedsSatisfy(env e, address target, bytes data) {
+    // Start of the count
+    require callsMadeG == 0;
+    genericCall(e, target, data);
+    satisfy callsMadeG == 1 && target != currentContract && target != 0 && callLengthG[0] == 100;
+}
+
+/// The target gets the given data unchanged: an encoded `sweep` sent to SwapHelper itself sweeps the named token to the
+/// named receiver (SwapHelper.sol:186)
+rule genericCallSendsTheGivenData(env e, bytes data) {
+    address token; address to;
+    // Scenario under test: a `sweep` that pays someone other than SwapHelper
+    token, to = sweepInData(data);
+    require to != currentContract;
+    uint256 held = tokenBalanceG[token][currentContract];
+    uint256 before = tokenBalanceG[token][to];
+    genericCall(e, currentContract, data);
+    assert tokenBalanceG[token][to] == before + held;
+    assert tokenBalanceG[token][currentContract] == 0;
+}
+
+rule genericCallSendsTheGivenDataSatisfy(env e, bytes data) {
+    address token; address to;
+    token, to = sweepInData(data);
+    uint256 before = tokenBalanceG[token][to];
+    genericCall(e, currentContract, data);
+    satisfy tokenBalanceG[token][to] > before;
 }
 
 // ---------------------------------------------------------------- access
