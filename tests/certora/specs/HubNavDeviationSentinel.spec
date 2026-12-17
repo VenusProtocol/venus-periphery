@@ -318,3 +318,67 @@ rule configuredHubIsVouchedForSatisfy(env e, address group, address resource) {
     setNavMonitoringEnabled(e, group, resource, true);
     satisfy hub0 != 0 && configHub(group, resource) != hub0 && configHub(group, resource) == groupHubG[group];
 }
+
+/// `setHubNavConfig` stores the three thresholds exactly as given and keeps the flag. `setNavMonitoringEnabled` stores
+/// the flag and keeps the thresholds, and the Hub too when it disarms. The config of any pair `g`, `r` other than the
+/// named one stays (HubNavDeviationSentinel.sol:261 to :264, :289, :291)
+rule navConfigIsStoredAsAsked(
+    env e, bool tune, address group, address resource, uint16 up, uint16 down, uint256 gap, bool enabled,
+    address g, address r
+) {
+    address hub0 = configHub(g, r);
+    uint16 up0 = pauseUp(g, r);
+    uint16 down0 = pauseDown(g, r);
+    uint256 gap0 = minGap(g, r);
+    bool watched0 = isWatched(g, r);
+    if (tune) {
+        setHubNavConfig(e, group, resource, up, down, gap);
+    } else {
+        setNavMonitoringEnabled(e, group, resource, enabled);
+    }
+    bool named = g == group && r == resource;
+    assert pauseUp(g, r) == (named && tune ? up : up0);
+    assert pauseDown(g, r) == (named && tune ? down : down0);
+    assert minGap(g, r) == (named && tune ? gap : gap0);
+    assert isWatched(g, r) == (named && !tune ? enabled : watched0);
+    // The Hub stored by the other two cases is in `configuredHubIsVouchedFor`
+    assert !named || (!tune && !enabled) => configHub(g, r) == hub0;
+}
+
+/// A watched pair gets new thresholds, stays watched, and keeps them when it is disarmed
+rule navConfigIsStoredAsAskedSatisfy(
+    env e, address group, address resource, uint16 up, uint16 down, uint256 gap
+) {
+    uint16 up0 = pauseUp(group, resource);
+    setHubNavConfig(e, group, resource, up, down, gap);
+    bool watched1 = isWatched(group, resource);
+    setNavMonitoringEnabled(e, group, resource, false);
+    satisfy watched1 && !isWatched(group, resource) && up != up0 && down != 0 && pauseUp(group, resource) == up
+        && pauseDown(group, resource) == down && minGap(group, resource) == gap && configHub(group, resource) != 0;
+}
+
+/// No function but the two setters changes a pair's config. View functions are filtered: they change nothing
+rule onlyTheSettersChangeNavConfigs(
+    env e, method f, calldataarg args, address group, address resource
+) filtered { f -> !f.isView } {
+    address hub0 = configHub(group, resource);
+    uint16 up0 = pauseUp(group, resource);
+    uint16 down0 = pauseDown(group, resource);
+    uint256 gap0 = minGap(group, resource);
+    bool watched0 = isWatched(group, resource);
+    f(e, args);
+    assert configHub(group, resource) != hub0 || pauseUp(group, resource) != up0
+        || pauseDown(group, resource) != down0 || minGap(group, resource) != gap0
+        || isWatched(group, resource) != watched0
+        => f.selector == sig:setHubNavConfig(address,address,uint16,uint16,uint256).selector
+            || f.selector == sig:setNavMonitoringEnabled(address,address,bool).selector;
+}
+
+rule onlyTheSettersChangeNavConfigsSatisfy(
+    env e, address group, address resource, uint16 up, uint16 down, uint256 gap
+) {
+    address hub0 = configHub(group, resource);
+    uint16 up0 = pauseUp(group, resource);
+    setHubNavConfig(e, group, resource, up, down, gap);
+    satisfy hub0 != 0 && configHub(group, resource) != hub0 && pauseUp(group, resource) != up0;
+}

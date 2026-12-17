@@ -1,8 +1,8 @@
 import "../helpers/CollateralGatewaySummary.spec";
 
 /*
- * CollateralGateway access: who may run the flash loan callback, which markets a call accepts, for whom the spoke
- * functions act, and what the owner can do.
+ * CollateralGateway access: the lock, who may run the flash loan callback, which markets a call accepts, for whom it
+ * enters them, the allowances it leaves, and what the owner can do.
  *
  * The migration state in transient storage may hold anything when a call starts, as left by an earlier call of the same
  * transaction. Everything the gateway calls is modelled in CollateralGatewaySummary.spec.
@@ -26,6 +26,32 @@ function spokeCall(env e, bool supply, address[] vTokens, uint256[] amounts) {
     } else {
         enterSpokeMarkets(e, vTokens);
     }
+}
+
+// ---------------------------------------------------------------- lock
+
+/// The functions that take the lock. `enterSpokeMarkets` moves no token and is not locked; `executeOperation` runs
+/// while `supplyFromCollateral` holds it
+definition isLockedCall(method f) returns bool =
+    f.selector == sig:supplyFromWallet(uint256,address,uint256).selector
+    || f.selector == sig:supplyFromCollateral(address,uint256,address,uint256).selector
+    || f.selector == sig:withdrawPosition(address,uint256,uint256).selector
+    || f.selector == sig:supplyAndEnterSpokeMarkets(address[],uint256[]).selector
+    || f.selector == sig:sweepToken(address).selector;
+
+/// While one of these five functions runs, all five revert (CollateralGateway.sol:82, :106, :151, :183, :245)
+rule noReentry(env e, method f, calldataarg args) filtered { f -> isLockedCall(f) } {
+    // Scenario under test: a locked call is running (2 is the guard's entered value)
+    require currentContract._status == 2;
+    f@withrevert(e, args);
+    assert lastReverted;
+}
+
+/// With the lock open the call runs, and leaves it open
+rule noReentrySatisfy(env e, method f, calldataarg args) filtered { f -> isLockedCall(f) } {
+    uint256 status0 = currentContract._status;
+    f(e, args);
+    satisfy status0 == 1 && currentContract._status == 1;
 }
 
 // ---------------------------------------------------------------- flash loan callback
@@ -110,6 +136,58 @@ rule withdrawPositionNeedsListedMarketSatisfy(env e, address vhMarket, uint256 s
     satisfy !lastReverted && shares != 0 && minAssets != 0;
 }
 
+/// Either supply into a vh market: from the caller's wallet, or from a Core position
+function coreSupply(env e, bool fromWallet, address vToken, uint256 amount, address vhMarket, uint256 minShares) {
+    if (fromWallet) {
+        supplyFromWallet(e, amount, vhMarket, minShares);
+    } else {
+        supplyFromCollateral(e, vToken, amount, vhMarket, minShares);
+    }
+}
+
+/// After either supply the caller is a member of the vh market in Core. Core may answer the entry with any error code
+/// and then enters nobody, so a supply that went on after an error would leave the caller outside
+/// (CollateralGateway.sol:92, :131, :436, :437)
+rule coreSupplyEntersTheVhMarket(
+    env e, bool fromWallet, address vToken, uint256 amount, address vhMarket, uint256 minShares
+) {
+    coreSupply(e, fromWallet, vToken, amount, vhMarket, minShares);
+    assert coreMemberG[e.msg.sender][vhMarket];
+}
+
+/// The caller was not a member, and the supply goes through the flash loan
+rule coreSupplyEntersTheVhMarketSatisfy(
+    env e, bool fromWallet, address vToken, uint256 amount, address vhMarket, uint256 minShares
+) {
+    bool member0 = coreMemberG[e.msg.sender][vhMarket];
+    mathint flashes0 = flashCountG;
+    coreSupply(e, fromWallet, vToken, amount, vhMarket, minShares);
+    satisfy !fromWallet && !member0 && flashCountG > flashes0 && coreMemberG[e.msg.sender][vhMarket];
+}
+
+/// Either supply enters only the caller, only into the vh market, and only in Core. The flash loan leaves no debt, so
+/// Core does not enter the gateway into the source market either (CollateralGateway.sol:234, :436)
+rule coreSupplyEntersNobodyElse(
+    env e, bool fromWallet, address vToken, uint256 amount, address vhMarket, uint256 minShares, address pool,
+    address account, address market
+) {
+    bool member0 = coreMemberG[account][market];
+    bool entered0 = enteredG[pool][account][market];
+    coreSupply(e, fromWallet, vToken, amount, vhMarket, minShares);
+    assert coreMemberG[account][market] != member0 => account == e.msg.sender && market == vhMarket;
+    assert enteredG[pool][account][market] != entered0
+        => account == e.msg.sender && market == vhMarket && pool == COMPTROLLER();
+}
+
+/// A wallet supply enters the caller while another account stays outside
+rule coreSupplyEntersNobodyElseSatisfy(
+    env e, bool fromWallet, address vToken, uint256 amount, address vhMarket, uint256 minShares, address account
+) {
+    bool member0 = coreMemberG[e.msg.sender][vhMarket];
+    coreSupply(e, fromWallet, vToken, amount, vhMarket, minShares);
+    satisfy fromWallet && !member0 && coreMemberG[e.msg.sender][vhMarket] && !coreMemberG[account][vhMarket];
+}
+
 // ---------------------------------------------------------------- spoke markets
 
 /// Both spoke functions revert when any named market is not the one the registry holds for its comptroller and
@@ -189,6 +267,33 @@ rule spokeSupplyMintsOnlyToTheCallerSatisfy(env e, address[] vTokens, uint256[] 
     mathint second0 = coreMintedG[vTokens[1]][e.msg.sender];
     supplyAndEnterSpokeMarkets(e, vTokens, amounts);
     satisfy coreMintedG[vTokens[0]][e.msg.sender] > first0 && coreMintedG[vTokens[1]][e.msg.sender] > second0;
+}
+
+// ---------------------------------------------------------------- allowances
+
+/// No call leaves an allowance behind: every allowance the gateway gives is back at 0 when the call ends, and no
+/// other one changes (CollateralGateway.sol:292, :311, :350). The filtered `executeOperation` runs inside
+/// `supplyFromCollateral` and approves the repayment Core pulls right after it
+rule noAllowanceIsLeft(env e, method f, calldataarg args, address token, address spender) filtered {
+    f -> f.contract == currentContract && !f.isView
+        && f.selector != sig:executeOperation(address[],uint256[],uint256[],address,address,bytes).selector
+} {
+    // The gateway never calls itself
+    require e.msg.sender != currentContract;
+    uint256 allowance0 = tokenAllowanceG[token][currentContract][spender];
+    f(e, args);
+    uint256 allowance1 = tokenAllowanceG[token][currentContract][spender];
+    assert allowance1 == 0 || allowance1 == allowance0;
+}
+
+/// The source market is repaid through an allowance, which is 0 after the call
+rule noAllowanceIsLeftSatisfy(env e, address vToken, uint256 amount, address vhMarket, uint256 minShares) {
+    address asset = coreUnderlyingG[vToken];
+    uint256 allowance0 = tokenAllowanceG[asset][currentContract][vToken];
+    mathint flashes0 = flashCountG;
+    supplyFromCollateral(e, vToken, amount, vhMarket, minShares);
+    satisfy flashCountG > flashes0 && flashAmountG != 0 && e.msg.sender != currentContract && allowance0 != 0
+        && tokenAllowanceG[asset][currentContract][vToken] == 0;
 }
 
 // ---------------------------------------------------------------- owner

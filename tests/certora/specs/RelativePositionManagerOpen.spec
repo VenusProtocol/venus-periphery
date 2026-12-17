@@ -172,6 +172,117 @@ rule supplyRaisesPrincipalByMintSatisfy(env e, address long, address short, uint
         && principalOf(e.msg.sender, long, short) != vTokens0 + amount;
 }
 
+/// Supplying takes exactly the amount named from the caller (RelativePositionManager.sol:1368)
+rule supplyTakesTheAmountNamed(env e, address long, address short, uint256 amount) {
+    requirePosition(e, long, short);
+    address asset = coreUnderlyingG[dsaOf(e.msg.sender, long, short)];
+    mathint caller0 = tokenBalanceG[asset][e.msg.sender];
+    supplyPrincipal(e, long, short, amount);
+    assert caller0 - tokenBalanceG[asset][e.msg.sender] == to_mathint(amount);
+}
+
+rule supplyTakesTheAmountNamedSatisfy(env e, address long, address short, uint256 amount) {
+    requirePosition(e, long, short);
+    address asset = coreUnderlyingG[dsaOf(e.msg.sender, long, short)];
+    supplyPrincipal(e, long, short, amount);
+    satisfy amount > 1 && tokenBalanceG[asset][e.msg.sender] != 0;
+}
+
+/// Scaling takes exactly the additional principal named from the caller. When the settlement market is also the long or
+/// short one, leftover swap tokens come back in the same token, so the caller pays no more than that
+/// (RelativePositionManager.sol:866, :1368)
+rule scaleTakesThePrincipalNamed(
+    env e, address long, address short, uint256 principal, uint256 amount, uint256 minOut, bytes data
+) {
+    requirePosition(e, long, short);
+    address dsa = dsaOf(e.msg.sender, long, short);
+    address asset = coreUnderlyingG[dsa];
+    mathint caller0 = tokenBalanceG[asset][e.msg.sender];
+    scalePosition(e, long, short, principal, amount, minOut, data);
+    mathint paid = caller0 - tokenBalanceG[asset][e.msg.sender];
+    assert paid <= to_mathint(principal);
+    assert dsa != long && dsa != short => paid == to_mathint(principal);
+}
+
+/// Principal and borrowed amount are different numbers
+rule scaleTakesThePrincipalNamedSatisfy(
+    env e, address long, address short, uint256 principal, uint256 amount, uint256 minOut, bytes data
+) {
+    requirePosition(e, long, short);
+    address dsa = dsaOf(e.msg.sender, long, short);
+    mathint caller0 = tokenBalanceG[coreUnderlyingG[dsa]][e.msg.sender];
+    scalePosition(e, long, short, principal, amount, minOut, data);
+    satisfy dsa != long && dsa != short && principal != 0 && principal != amount
+        && caller0 - tokenBalanceG[coreUnderlyingG[dsa]][e.msg.sender] == to_mathint(principal);
+}
+
+/// The same for the initial principal of an activation (RelativePositionManager.sol:823, :1368)
+rule activationTakesThePrincipalNamed(
+    env e, address long, address short, uint8 index, uint256 principal, uint256 leverage, uint256 amount,
+    uint256 minOut, bytes data
+) {
+    requirePosition(e, long, short);
+    address dsa = dsaVTokens(index);
+    // The facts `requirePosition` states for a stored settlement market, for the one chosen here
+    requireUnrelatedMarkets(long, dsa);
+    requireUnrelatedMarkets(short, dsa);
+    requireOutsider(e.msg.sender, dsa);
+    address asset = coreUnderlyingG[dsa];
+    mathint caller0 = tokenBalanceG[asset][e.msg.sender];
+    activateAndOpenPosition(e, long, short, index, principal, leverage, amount, minOut, data);
+    // The caller called before the account this call may deploy existed
+    require accountOf(e.msg.sender, long, short) != e.msg.sender;
+    mathint paid = caller0 - tokenBalanceG[asset][e.msg.sender];
+    assert paid <= to_mathint(principal);
+    assert dsa != long && dsa != short => paid == to_mathint(principal);
+}
+
+/// A first activation with three different markets
+rule activationTakesThePrincipalNamedSatisfy(
+    env e, address long, address short, uint8 index, uint256 principal, uint256 leverage, uint256 amount,
+    uint256 minOut, bytes data
+) {
+    requirePosition(e, long, short);
+    address dsa = dsaVTokens(index);
+    address account0 = accountOf(e.msg.sender, long, short);
+    mathint caller0 = tokenBalanceG[coreUnderlyingG[dsa]][e.msg.sender];
+    activateAndOpenPosition(e, long, short, index, principal, leverage, amount, minOut, data);
+    satisfy account0 == 0 && dsa != long && dsa != short && principal != amount
+        && caller0 - tokenBalanceG[coreUnderlyingG[dsa]][e.msg.sender] == to_mathint(principal);
+}
+
+/// Scaling raises stored principal by exactly the vTokens minted for the additional principal. With one market for long
+/// and principal, it is first lowered to the account's balance if it was above it
+/// (RelativePositionManager.sol:866, :1363, :1375)
+rule scaleRaisesPrincipalByMint(
+    env e, address long, address short, uint256 principal, uint256 amount, uint256 minOut, bytes data
+) {
+    requirePosition(e, long, short);
+    address account = accountOf(e.msg.sender, long, short);
+    address dsa = dsaOf(e.msg.sender, long, short);
+    mathint principal0 = principalOf(e.msg.sender, long, short);
+    mathint vTokens0 = tokenBalanceG[dsa][account];
+    mathint minted0 = coreMintedG[dsa][account];
+    scalePosition(e, long, short, principal, amount, minOut, data);
+    mathint minted = coreMintedG[dsa][account] - minted0;
+    mathint start = dsa == long && principal0 > vTokens0 ? vTokens0 : principal0;
+    assert principal != 0 <=> minted > 0;
+    // With one market and nothing supplied, only the borrow limit, any value here, may lower the stored principal
+    assert dsa != long || principal != 0 => principalOf(e.msg.sender, long, short) == start + minted;
+}
+
+/// The position had principal, and the mint gives another number of vTokens than the amount
+rule scaleRaisesPrincipalByMintSatisfy(
+    env e, address long, address short, uint256 principal, uint256 amount, uint256 minOut, bytes data
+) {
+    requirePosition(e, long, short);
+    mathint principal0 = principalOf(e.msg.sender, long, short);
+    scalePosition(e, long, short, principal, amount, minOut, data);
+    satisfy dsaOf(e.msg.sender, long, short) != long && principal0 != 0 && principal != 0
+        && principalOf(e.msg.sender, long, short) > principal0
+        && principalOf(e.msg.sender, long, short) != principal0 + principal;
+}
+
 /// Activation stores exactly the vTokens minted for the initial principal, never zero
 /// (RelativePositionManager.sol:823, :1372 to :1375)
 rule activationStoresMintedPrincipal(

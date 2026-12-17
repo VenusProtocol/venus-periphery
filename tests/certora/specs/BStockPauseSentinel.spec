@@ -1,4 +1,5 @@
 import "../helpers/EBrakeOwner.spec";
+import "../helpers/InitializeOnce.spec";
 import "../helpers/SentinelBrakeSummary.spec";
 
 /*
@@ -24,6 +25,12 @@ methods {
 
 use rule accessManagerChangesOnlyByOwner;
 use rule accessManagerChangesOnlyByOwnerSatisfy;
+use rule initializeRunsOnce;
+use rule initializeRunsOnceSatisfy;
+use rule keeperIsStoredAsAsked;
+use rule keeperIsStoredAsAskedSatisfy;
+use rule onlyTheSetterChangesKeepers;
+use rule onlyTheSetterChangesKeepersSatisfy;
 
 persistent ghost mapping(address => address) marketUnderlyingG;
 persistent ghost mapping(address => address) pauseManagerG;
@@ -127,4 +134,68 @@ rule factorIsZeroedExactlyOnBlockSatisfy(env e, address market) {
     handleBStockPause@withrevert(e, market);
     satisfy !lastReverted && !isPaused(token) && isRejected(token, market)
         && factorCutsG[EBRAKE()][market][0] == cuts0 + 1;
+}
+
+definition listLength() returns uint256 = currentContract.monitoredMarkets._inner._values.length;
+definition listAt(uint256 i) returns bytes32 = currentContract.monitoredMarkets._inner._values[i];
+definition indexOf(bytes32 entry) returns uint256 = currentContract.monitoredMarkets._inner._indexes[entry];
+
+/// A removal moves the last entry of the list into the freed slot, so it relies on that entry's index
+function assumeLastEntryIsIndexed() {
+    if (listLength() != 0) {
+        requireInvariant listedEntryIsIndexed(assert_uint256(listLength() - 1));
+    }
+}
+
+/// Every entry of the monitored list is indexed at its own slot, so no market is listed twice and every listed market
+/// is monitored (EnumerableSetUpgradeable.sol:67, :70, :100, :102)
+invariant listedEntryIsIndexed(uint256 i)
+    i < listLength() => indexOf(listAt(i)) == i + 1
+{
+    preserved setMarketMonitored(address market, bool monitored) with (env e) {
+        assumeLastEntryIsIndexed();
+    }
+}
+
+/// The first of three markets is removed and the last one takes its slot
+rule listedEntryIsIndexedSatisfy(env e, address market) {
+    requireInvariant listedEntryIsIndexed(0);
+    assumeLastEntryIsIndexed();
+    uint256 length0 = listLength();
+    bytes32 first0 = listAt(0);
+    bytes32 last0 = listAt(2);
+    setMarketMonitored(e, market, false);
+    satisfy length0 == 3 && listLength() == 2 && first0 != last0 && listAt(0) == last0 && indexOf(last0) == 1;
+}
+
+/// `setMarketMonitored` stores exactly the flag it is given for the market it names and leaves every other market
+/// alone (BStockPauseSentinel.sol:141 to :145)
+rule marketIsStoredAsAsked(env e, address market, bool monitored, address other) {
+    assumeLastEntryIsIndexed();
+    bool other0 = isMarketMonitored(other);
+    setMarketMonitored(e, market, monitored);
+    assert isMarketMonitored(market) == monitored;
+    assert other != market => isMarketMonitored(other) == other0;
+}
+
+/// One monitored market is removed and another one stays
+rule marketIsStoredAsAskedSatisfy(env e, address market, bool monitored, address other) {
+    assumeLastEntryIsIndexed();
+    bool market0 = isMarketMonitored(market);
+    setMarketMonitored(e, market, monitored);
+    satisfy market0 && !isMarketMonitored(market) && isMarketMonitored(other);
+}
+
+/// No function but `setMarketMonitored` changes which markets are monitored
+rule onlyTheSetterChangesMarkets(env e, method f, calldataarg args, address market) filtered { f -> !f.isView } {
+    bool monitored0 = isMarketMonitored(market);
+    f(e, args);
+    assert isMarketMonitored(market) != monitored0
+        => f.selector == sig:setMarketMonitored(address,bool).selector;
+}
+
+rule onlyTheSetterChangesMarketsSatisfy(env e, address market) {
+    bool monitored0 = isMarketMonitored(market);
+    setMarketMonitored(e, market, true);
+    satisfy !monitored0 && isMarketMonitored(market);
 }

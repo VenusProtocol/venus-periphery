@@ -36,13 +36,11 @@ function haltIsPermitted(env e, address market) {
     require nativeCodesize[EBRAKE()] != 0;
 }
 
-/// With a nonzero cap, a supply halt goes through exactly when vToken supply times exchange rate reaches the cap.
-/// Rounding the value down changes nothing: a supply exactly at the cap halts, any supply below it reverts
-/// (Executor.sol:139, :140)
+/// A supply halt reverts exactly when vToken supply times exchange rate is below the cap. Rounding the value down
+/// changes nothing: a supply exactly at the cap halts. No supply is below a cap of 0, so that market can always be
+/// halted (Executor.sol:136, :139, :140)
 rule supplyHaltIsExactAtCap(env e, address market) {
     mathint cap = supplyCapG[market];
-    // Scenario under test: a capped market. A cap of 0 skips the comparison
-    require cap != 0;
     // Core supplies and exchange rates are far below 2^128, so their product does not overflow
     require supplyG[market] < 2^128 && rateG[market] < 2^128;
     haltIsPermitted(e, market);
@@ -58,12 +56,10 @@ rule supplyHaltIsExactAtCapSatisfy(env e, address market) {
         && value < (supplyCapG[market] + 1) * ONE();
 }
 
-/// With a nonzero cap, a borrow halt goes through exactly when the borrows are at or past the cap: every breach can be
-/// halted, and borrows below the cap revert (Executor.sol:163, :164)
+/// A borrow halt reverts exactly when the borrows are below the cap, so every breach can be halted. No borrows are
+/// below a cap of 0, so that market can always be halted (Executor.sol:161, :163, :164)
 rule borrowHaltIsExactAtCap(env e, address market) {
     uint256 cap = borrowCapG[market];
-    // Scenario under test: a capped market. A cap of 0 skips the comparison
-    require cap != 0;
     haltIsPermitted(e, market);
     handleBorrowCapExceeding@withrevert(e, market);
     assert lastReverted <=> borrowsG[market] < cap;

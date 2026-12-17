@@ -473,6 +473,42 @@ rule fullLossCloseLeavesNoDebtSatisfy(
     satisfy fraction == FULL() && longFirst != 0 && repayG != 0 && coreDebtG[short][account] == 0;
 }
 
+/// With different markets for long and principal, stored principal falls by the settlement vTokens a loss close burned,
+/// and to zero when more were burned than stored (RelativePositionManager.sol:1251 to :1261)
+rule lossCloseLowersPrincipalByBurn(
+    env e, address long, address short, uint256 fraction, uint256 longFirst, uint256 shortFirst, uint256 minFirst,
+    bytes data1, uint256 dsaSecond, uint256 minSecond, bytes data2
+) {
+    requirePosition(e, long, short);
+    address account = accountOf(e.msg.sender, long, short);
+    address dsa = dsaOf(e.msg.sender, long, short);
+    // Scenario under test: only the second leg can burn settlement vTokens
+    require dsa != long;
+    // No Core market is its own underlying, so paying out leftover tokens never moves vTokens
+    require coreUnderlyingG[dsa] != dsa;
+    mathint principal0 = principalOf(e.msg.sender, long, short);
+    mathint vTokens0 = tokenBalanceG[dsa][account];
+    closeWithLoss(
+        e, long, short, fraction, longFirst, shortFirst, minFirst, data1, dsaSecond, minSecond, data2
+    );
+    mathint burned = vTokens0 - tokenBalanceG[dsa][account];
+    assert principalOf(e.msg.sender, long, short) == (burned > principal0 ? 0 : principal0 - burned);
+}
+
+/// Both legs ran and part of the principal is left
+rule lossCloseLowersPrincipalByBurnSatisfy(
+    env e, address long, address short, uint256 fraction, uint256 longFirst, uint256 shortFirst, uint256 minFirst,
+    bytes data1, uint256 dsaSecond, uint256 minSecond, bytes data2
+) {
+    requirePosition(e, long, short);
+    mathint principal0 = principalOf(e.msg.sender, long, short);
+    closeWithLoss(
+        e, long, short, fraction, longFirst, shortFirst, minFirst, data1, dsaSecond, minSecond, data2
+    );
+    satisfy dsaOf(e.msg.sender, long, short) != long && longFirst != 0 && repayG != 0
+        && principalOf(e.msg.sender, long, short) < principal0 && principalOf(e.msg.sender, long, short) != 0;
+}
+
 /// With one market for both, a partial loss close lowers principal only by what the second leg burned, not the first. A
 /// full one ends with every vToken of the account as principal (RelativePositionManager.sol:1230 to :1261, :1326)
 rule lossCloseSharedPrincipalFallsBySecondLeg(

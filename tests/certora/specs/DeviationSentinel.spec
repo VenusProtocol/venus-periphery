@@ -176,3 +176,48 @@ rule watchedTokenHasDeviationSatisfy(env e, address token) {
     setTokenMonitoringEnabled(e, token, true);
     satisfy !watched0 && isWatched(token) && deviationOf(token) != 0;
 }
+
+/// `setTokenConfig` stores both fields exactly as given, and `setTokenMonitoringEnabled` stores only the flag and keeps
+/// the deviation. The config of any token `t` other than the named one stays (DeviationSentinel.sol:163, :181)
+rule tokenConfigIsStoredAsAsked(
+    env e, bool whole, address token, DeviationSentinel.DeviationConfig config, bool enabled, address t
+) {
+    uint8 deviation0 = deviationOf(t);
+    bool watched0 = isWatched(t);
+    if (whole) {
+        setTokenConfig(e, token, config);
+    } else {
+        setTokenMonitoringEnabled(e, token, enabled);
+    }
+    assert deviationOf(t) == (t == token && whole ? config.deviation : deviation0);
+    assert isWatched(t) == (t == token ? (whole ? config.enabled : enabled) : watched0);
+}
+
+/// A token gets a new deviation and is then switched off, while another one stays watched
+rule tokenConfigIsStoredAsAskedSatisfy(
+    env e, address token, DeviationSentinel.DeviationConfig config, address other
+) {
+    uint8 deviation0 = deviationOf(token);
+    setTokenConfig(e, token, config);
+    bool watched1 = isWatched(token);
+    setTokenMonitoringEnabled(e, token, false);
+    satisfy watched1 && !isWatched(token) && deviationOf(token) == config.deviation && config.deviation != deviation0
+        && isWatched(other) && deviationOf(other) != 0;
+}
+
+/// No function but the two setters changes a token's config. View functions are filtered: they change nothing
+rule onlyTheSettersChangeTokenConfigs(env e, method f, calldataarg args, address token) filtered { f -> !f.isView } {
+    uint8 deviation0 = deviationOf(token);
+    bool watched0 = isWatched(token);
+    f(e, args);
+    assert deviationOf(token) != deviation0 || isWatched(token) != watched0
+        => f.selector == sig:setTokenConfig(address,DeviationSentinel.DeviationConfig).selector
+            || f.selector == sig:setTokenMonitoringEnabled(address,bool).selector;
+}
+
+rule onlyTheSettersChangeTokenConfigsSatisfy(env e, address token, DeviationSentinel.DeviationConfig config) {
+    uint8 deviation0 = deviationOf(token);
+    bool watched0 = isWatched(token);
+    setTokenConfig(e, token, config);
+    satisfy deviationOf(token) != deviation0 && isWatched(token) != watched0;
+}

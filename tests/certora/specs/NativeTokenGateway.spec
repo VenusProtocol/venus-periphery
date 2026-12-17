@@ -38,6 +38,25 @@ function gatewaySetup(env e) {
     require e.msg.sender != currentContract && e.msg.sender != wbnbModel && e.msg.sender != vToken;
 }
 
+// ---------------------------------------------------------------- lock
+
+/// While a user call runs, all five user calls revert, so nothing the gateway pays or calls can enter one again
+/// (NativeTokenGateway.sol:74, :97, :108, :119, :136)
+rule noReentry(env e, method f, calldataarg args) filtered { f -> isUserCall(f) } {
+    // Scenario under test: a user call is running (2 is the guard's entered value)
+    require currentContract._status == 2;
+    f@withrevert(e, args);
+    assert lastReverted;
+}
+
+/// With the lock open the call runs, and leaves it open
+rule noReentrySatisfy(env e, method f, calldataarg args) filtered { f -> isUserCall(f) } {
+    gatewaySetup(e);
+    uint256 status0 = currentContract._status;
+    f(e, args);
+    satisfy status0 == 1 && currentContract._status == 1;
+}
+
 // ---------------------------------------------------------------- acts only for the caller
 
 /// No user call changes a token balance, BNB balance or debt of anyone but the caller. The contracts the funds pass
@@ -114,6 +133,28 @@ rule redeemPaysTheCallerVTokensSatisfy(env e, bool underlyingForm, uint256 amoun
         redeemAndUnwrap(e, amount);
     }
     satisfy !underlyingForm && to_mathint(nativeBalances[e.msg.sender]) > native0;
+}
+
+/// The underlying form pays the caller the amount named: exactly that at a treasury percent of 0, never more at any
+/// other (NativeTokenGateway.sol:98, :209)
+rule redeemUnderlyingPaysTheAmountNamed(env e, uint256 amount) {
+    gatewaySetup(e);
+    mathint native0 = nativeBalances[e.msg.sender];
+    redeemUnderlyingAndUnwrap(e, amount);
+    mathint paid = nativeBalances[e.msg.sender] - native0;
+    assert coreTreasuryPercentG == 0 => paid == to_mathint(amount);
+    assert paid <= to_mathint(amount);
+}
+
+/// The treasury percent is 0 and the vTokens burned are not the same number as the amount paid
+rule redeemUnderlyingPaysTheAmountNamedSatisfy(env e, uint256 amount) {
+    gatewaySetup(e);
+    address vToken = vWNativeToken();
+    mathint native0 = nativeBalances[e.msg.sender];
+    mathint vTokens0 = tokenBalanceG[vToken][e.msg.sender];
+    redeemUnderlyingAndUnwrap(e, amount);
+    satisfy coreTreasuryPercentG == 0 && amount != 0 && nativeBalances[e.msg.sender] - native0 == to_mathint(amount)
+        && vTokens0 - tokenBalanceG[vToken][e.msg.sender] != to_mathint(amount);
 }
 
 /// A borrow pays the caller exactly the amount in BNB and adds exactly that to the caller's debt

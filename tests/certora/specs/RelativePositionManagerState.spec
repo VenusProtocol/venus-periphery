@@ -47,6 +47,18 @@ rule implementationIsLockedOnceSetSatisfy(env e, address implementation) {
     satisfy !locked0 && isPositionAccountImplementationLocked();
 }
 
+/// The setter stores exactly the implementation it is given (RelativePositionManager.sol:179)
+rule implementationIsStoredAsAsked(env e, address implementation) {
+    setPositionAccountImplementation(e, implementation);
+    assert POSITION_ACCOUNT_IMPLEMENTATION() == implementation;
+}
+
+rule implementationIsStoredAsAskedSatisfy(env e, address implementation) {
+    address implementation0 = POSITION_ACCOUNT_IMPLEMENTATION();
+    setPositionAccountImplementation(e, implementation);
+    satisfy implementation0 == 0 && POSITION_ACCOUNT_IMPLEMENTATION() == implementation && implementation != 0;
+}
+
 /// Once set, the account implementation never changes and stays locked
 rule implementationNeverChanges(env e, method f, calldataarg args) filtered { f -> f.contract == currentContract } {
     requireInvariant implementationIsLockedOnceSet();
@@ -230,6 +242,37 @@ rule toleranceStaysInRangeSatisfy(env e, uint256 tolerance) {
     satisfy tolerance0 == 100 && proportionalCloseTolerance() == 10000;
 }
 
+/// The setter stores exactly the tolerance it is given (RelativePositionManager.sol:199)
+rule toleranceIsStoredAsAsked(env e, uint256 tolerance) {
+    setProportionalCloseTolerance(e, tolerance);
+    assert proportionalCloseTolerance() == tolerance;
+}
+
+/// The tolerance goes from 100 to 50 basis points
+rule toleranceIsStoredAsAskedSatisfy(env e, uint256 tolerance) {
+    uint256 tolerance0 = proportionalCloseTolerance();
+    setProportionalCloseTolerance(e, tolerance);
+    satisfy tolerance0 == 100 && proportionalCloseTolerance() == 50;
+}
+
+/// Only the setter and the one time `initialize` change the close tolerance
+rule onlyTheSetterChangesTolerance(env e, method f, calldataarg args) filtered {
+    f -> f.contract == currentContract
+        && f.selector != sig:setProportionalCloseTolerance(uint256).selector
+        && f.selector != sig:initialize(address).selector
+} {
+    uint256 tolerance0 = proportionalCloseTolerance();
+    f(e, args);
+    assert proportionalCloseTolerance() == tolerance0;
+}
+
+/// Another admin call goes through and the tolerance stays
+rule onlyTheSetterChangesToleranceSatisfy(env e, address added) {
+    uint256 tolerance0 = proportionalCloseTolerance();
+    addDSAVToken(e, added);
+    satisfy isDsaVTokenActive(added) && tolerance0 == 100 && proportionalCloseTolerance() == 100;
+}
+
 // ---------------------------------------------------------------- settlement markets
 
 /// No listed settlement market is the zero address (RelativePositionManager.sol:214)
@@ -266,4 +309,47 @@ rule dsaListOnlyGrowsSatisfy(env e, address market) {
     uint8 count0 = dsaVTokenIndexCounter();
     addDSAVToken(e, market);
     satisfy count0 == 2 && dsaVTokenIndexCounter() == 3;
+}
+
+/// Setting a flag stores the value asked for on the market at that index, adding a market turns its flag on, and
+/// neither touches another market's flag (RelativePositionManager.sol:225 and :247)
+rule dsaFlagsChangeOnlyAsAsked(env e, bool adds, uint8 index, bool active, address added, address market) {
+    bool flag0 = isDsaVTokenActive(market);
+    if (adds) {
+        addDSAVToken(e, added);
+        assert isDsaVTokenActive(market) == (market == added ? true : flag0);
+    } else {
+        address target = dsaVTokens(index);
+        setDSAVTokenActive(e, index, active);
+        assert isDsaVTokenActive(market) == (market == target ? active : flag0);
+    }
+}
+
+/// One market is turned off while another stays on
+rule dsaFlagsChangeOnlyAsAskedSatisfy(env e, uint8 index, address other) {
+    address target = dsaVTokens(index);
+    bool target0 = isDsaVTokenActive(target);
+    setDSAVTokenActive(e, index, false);
+    satisfy target0 && !isDsaVTokenActive(target) && other != target && isDsaVTokenActive(other);
+}
+
+/// No other function changes any market's flag
+rule dsaFlagsKeptByOtherFunctions(env e, method f, calldataarg args, address market) filtered {
+    f -> f.contract == currentContract
+        && f.selector != sig:addDSAVToken(address).selector
+        && f.selector != sig:setDSAVTokenActive(uint8,bool).selector
+} {
+    bool flag0 = isDsaVTokenActive(market);
+    f(e, args);
+    assert isDsaVTokenActive(market) == flag0;
+}
+
+/// A position is scaled after its settlement market was turned off, and the market stays off
+rule dsaFlagsKeptByOtherFunctionsSatisfy(
+    env e, address long, address short, uint256 principal, uint256 amount, uint256 minOut, bytes data
+) {
+    address dsa = dsaOf(e.msg.sender, long, short);
+    bool flag0 = isDsaVTokenActive(dsa);
+    scalePosition(e, long, short, principal, amount, minOut, data);
+    satisfy !flag0 && !isDsaVTokenActive(dsa) && dsa != 0 && activeOf(e.msg.sender, long, short);
 }

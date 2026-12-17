@@ -158,6 +158,64 @@ rule onlyListedMarketsGetConfiguredSatisfy(env e, address market, IExecutor.Mark
     satisfy !configured0 && isConfigured(market) && isEnabled(market) && listedG[COMPTROLLER()][0][market];
 }
 
+/// `setMarketConfig` stores exactly the config it is given and marks the market configured. Every other market keeps
+/// its config and its flag (Executor.sol:192, :193)
+rule setMarketConfigStoresGivenConfig(env e, address market, IExecutor.MarketConfig config, address other) {
+    bool configured0 = isConfigured(other);
+    bool enabled0 = isEnabled(other);
+    uint256 minBorrow0 = currentContract.marketConfigs[other].minBorrowCap;
+    uint256 minSupply0 = currentContract.marketConfigs[other].minSupplyCap;
+    setMarketConfig(e, market, config);
+    assert isConfigured(market);
+    assert isEnabled(market) == config.enabled;
+    assert currentContract.marketConfigs[market].minBorrowCap == config.minBorrowCap;
+    assert currentContract.marketConfigs[market].minSupplyCap == config.minSupplyCap;
+    assert other != market => isConfigured(other) == configured0 && isEnabled(other) == enabled0;
+    assert other != market => currentContract.marketConfigs[other].minBorrowCap == minBorrow0
+        && currentContract.marketConfigs[other].minSupplyCap == minSupply0;
+}
+
+/// An enabled market is disabled and gets new minimums, next to another enabled market. It stays configured
+rule setMarketConfigStoresGivenConfigSatisfy(
+    env e, address market, IExecutor.MarketConfig config, address other
+) {
+    bool enabled0 = isConfigured(market) && isEnabled(market);
+    uint256 minBorrow0 = currentContract.marketConfigs[market].minBorrowCap;
+    uint256 minSupply0 = currentContract.marketConfigs[market].minSupplyCap;
+    setMarketConfig(e, market, config);
+    satisfy enabled0 && isConfigured(market) && !isEnabled(market)
+        && currentContract.marketConfigs[market].minBorrowCap > minBorrow0
+        && currentContract.marketConfigs[market].minSupplyCap > minSupply0
+        && other != market && isConfigured(other) && isEnabled(other);
+}
+
+/// Only `setMarketConfig` changes a market's config or its configured flag: every other function leaves both as they
+/// were, for every market. View functions are filtered: they change nothing
+rule onlySetMarketConfigChangesConfig(env e, method f, calldataarg args, address market) filtered {
+    f -> !f.isView && f.selector != sig:setMarketConfig(address,IExecutor.MarketConfig).selector
+} {
+    bool configured0 = isConfigured(market);
+    bool enabled0 = isEnabled(market);
+    uint256 minBorrow0 = currentContract.marketConfigs[market].minBorrowCap;
+    uint256 minSupply0 = currentContract.marketConfigs[market].minSupplyCap;
+    f(e, args);
+    assert isConfigured(market) == configured0 && isEnabled(market) == enabled0;
+    assert currentContract.marketConfigs[market].minBorrowCap == minBorrow0;
+    assert currentContract.marketConfigs[market].minSupplyCap == minSupply0;
+}
+
+/// A cap adjust lowers the cap of a configured market and its minimums stay
+rule onlySetMarketConfigChangesConfigSatisfy(env e, address market, uint256 newCap) {
+    assumeDeployed(market);
+    uint256 borrow0 = borrowCapG[COMPTROLLER()][market];
+    uint256 minBorrow0 = currentContract.marketConfigs[market].minBorrowCap;
+    uint256 minSupply0 = currentContract.marketConfigs[market].minSupplyCap;
+    handleCapAdjust(e, market, IExecutor.CapType.BORROW, newCap);
+    satisfy newCap < borrow0 && borrowCapG[COMPTROLLER()][market] == newCap
+        && minBorrow0 != 0 && currentContract.marketConfigs[market].minBorrowCap == minBorrow0
+        && minSupply0 != 0 && currentContract.marketConfigs[market].minSupplyCap == minSupply0;
+}
+
 // ---------------------------------------------------------------- adjustments
 
 /// A factor adjust leaves every listed pool of the market at the smaller of the old and the asked factor

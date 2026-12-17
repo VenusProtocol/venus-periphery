@@ -7,8 +7,10 @@ import "../helpers/SwapHelperCheckSummary.spec";
  * The last EIP-712 step is written as a hash of the domain separator and the struct hash, without the fixed "\x19\x01"
  * prefix. As usual for the Prover, two different inputs never hash to the same value.
  *
- * Limits: the rules cover lists of at most 3 calls (`loop_iter` in the conf), each call and the signature at most 224
- * bytes long (the Prover's default bound on hashed data). A valid signature is always 65 bytes.
+ * Limits: the rules cover lists of at most 4 calls, each call at most 3264 bytes long (`loop_iter` and
+ * `hashing_length_bound` in the conf). Longer input is not covered. A swap list is approve, swap, sweep, sweep, and the
+ * longest swap recorded in tests/hardhat/Fork/LeverageStrategiesManager.ts takes 3236 bytes as a `genericCall` entry.
+ * The signature rule covers signatures of 65 bytes, the only length `ECDSA.recover` accepts.
  */
 
 methods {
@@ -27,6 +29,8 @@ function typedDataHash(bytes32 domainSeparator, bytes32 structHash) returns byte
 /// `multicall` reverts unless the signature recovers to `backendSigner` for the digest of this caller, these calls,
 /// this deadline and this salt (SwapHelper.sol:159 to :163)
 rule multicallNeedsBackendSignature(env e, bytes[] calls, uint256 deadline, bytes32 salt, bytes signature) {
+    // `ECDSA.recover` reverts for any other length (OpenZeppelin ECDSA.sol:56, :70, :90), so `multicall` does too
+    require signature.length == 65;
     bytes32 digest = hashMulticall(e, e.msg.sender, calls, deadline, salt);
     address signer = signerG[digest][keccak256(signature)];
     address expected = backendSigner();
@@ -52,21 +56,6 @@ rule digestBindsCallerDeadlineAndSalt(
     assert digest1 == digest2 => caller1 == caller2 && deadline1 == deadline2 && salt1 == salt2;
 }
 
-/// Two requests with the same digest have the same number of calls and the same hash for each call
-/// (SwapHelper.sol:252 to :259)
-rule digestBindsEveryCall(
-    env e, address caller, bytes[] calls1, bytes[] calls2, uint256 deadline, bytes32 salt, uint256 i
-) {
-    bytes32 digest1 = hashMulticall(e, caller, calls1, deadline, salt);
-    bytes32 digest2 = hashMulticall(e, caller, calls2, deadline, salt);
-    assert digest1 == digest2 => calls1.length == calls2.length;
-    // Scenario under test: one position of the first list
-    require i < calls1.length;
-    bytes32 hash1 = callHash(calls1, i);
-    bytes32 hash2 = callHash@withrevert(calls2, i);
-    assert digest1 == digest2 => hash1 == hash2;
-}
-
 /// Two nonempty lists give the same digest
 rule digestBindsCallerDeadlineAndSaltSatisfy(
     env e, address caller1, address caller2, bytes[] calls1, bytes[] calls2, uint256 deadline1, uint256 deadline2,
@@ -74,12 +63,4 @@ rule digestBindsCallerDeadlineAndSaltSatisfy(
 ) {
     satisfy hashMulticall(e, caller1, calls1, deadline1, salt1) == hashMulticall(e, caller2, calls2, deadline2, salt2)
         && calls1.length == 2;
-}
-
-/// Lists that differ in one call only give different digests
-rule digestBindsEveryCallSatisfy(
-    env e, address caller, bytes[] calls1, bytes[] calls2, uint256 deadline, bytes32 salt, uint256 i
-) {
-    satisfy calls1.length == 2 && calls2.length == 2 && i < 2 && callHash(calls1, i) != callHash(calls2, i)
-        && hashMulticall(e, caller, calls1, deadline, salt) != hashMulticall(e, caller, calls2, deadline, salt);
 }

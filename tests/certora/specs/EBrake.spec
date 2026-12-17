@@ -252,6 +252,92 @@ rule singlePauseHitsOnlyItsActionSatisfy(env e, mathint action, address market) 
         && !actionPausedG[c][market][0];
 }
 
+/// Whether a batch of up to 3 names the market, or the action number
+definition namesMarket(address[] markets, address market) returns bool =
+    (markets.length > 0 && markets[0] == market) || (markets.length > 1 && markets[1] == market)
+    || (markets.length > 2 && markets[2] == market);
+definition namesAction(IComptroller.Action[] actions, mathint action) returns bool =
+    (actions.length > 0 && to_mathint(actions[0]) == action) || (actions.length > 1 && to_mathint(actions[1]) == action)
+    || (actions.length > 2 && to_mathint(actions[2]) == action);
+
+/// `pauseActions` pauses every action it names on every market it names, on the comptroller those markets belong to,
+/// and changes no other flag (EBrake.sol:90)
+rule pauseBatchHitsExactlyItsTargets(
+    env e, address[] markets, IComptroller.Action[] actions, address anyC, address anyM, mathint anyA
+) {
+    bool paused0 = actionPausedG[anyC][anyM][anyA];
+    pauseActions(e, markets, actions);
+    bool named = anyC == ownComptroller(anyM) && namesMarket(markets, anyM) && namesAction(actions, anyA);
+    assert actionPausedG[anyC][anyM][anyA] == (named ? true : paused0);
+}
+
+/// Two markets outside the Core comptroller, two actions: the last pair gets paused
+rule pauseBatchHitsExactlyItsTargetsSatisfy(env e, address[] markets, IComptroller.Action[] actions) {
+    address c = ownComptroller(markets[1]);
+    bool paused0 = actionPausedG[c][markets[1]][2];
+    pauseActions(e, markets, actions);
+    satisfy markets.length == 2 && actions.length == 2 && markets[0] != markets[1] && c != COMPTROLLER()
+        && to_mathint(actions[0]) == 0 && to_mathint(actions[1]) == 2 && !paused0 && actionPausedG[c][markets[1]][2];
+}
+
+/// The three switches of the Core comptroller. 0: flash loans, 1: flash loan access of one account, 2: borrowing of one
+/// market in one pool
+function coreSwitch(env e, mathint kind, address account, uint96 poolId, address market) {
+    require kind == 0 || kind == 1 || kind == 2;
+    if (kind == 0) {
+        pauseFlashLoan(e);
+    } else if (kind == 1) {
+        revokeFlashLoanAccess(e, account);
+    } else {
+        disablePoolBorrow(e, poolId, market);
+    }
+}
+
+/// Each switch ends off for the target it names on COMPTROLLER, and no other switch changes
+/// (EBrake.sol:122 to :157)
+rule coreSwitchHitsOnlyItsTarget(
+    env e, mathint kind, address account, uint96 poolId, address market,
+    address anyC, address anyAccount, uint96 anyPool, address anyM
+) {
+    bool paused0 = flashPausedG[anyC];
+    bool allowed0 = flashAllowedG[anyC][anyAccount];
+    bool borrow0 = poolBorrowG[anyC][anyPool][anyM];
+    coreSwitch(e, kind, account, poolId, market);
+    bool core = anyC == COMPTROLLER();
+    assert flashPausedG[anyC] == (core && kind == 0 ? true : paused0);
+    assert flashAllowedG[anyC][anyAccount] == (core && kind == 1 && anyAccount == account ? false : allowed0);
+    assert poolBorrowG[anyC][anyPool][anyM]
+        == (core && kind == 2 && anyPool == poolId && anyM == market ? false : borrow0);
+}
+
+/// Borrowing of a market is turned off in pool 1 and stays on in pool 0
+rule coreSwitchHitsOnlyItsTargetSatisfy(env e, mathint kind, address account, uint96 poolId, address market) {
+    address c = COMPTROLLER();
+    bool borrow0 = poolBorrowG[c][1][market];
+    coreSwitch(e, kind, account, poolId, market);
+    satisfy kind == 2 && borrow0 && !poolBorrowG[c][1][market] && poolBorrowG[c][0][market];
+}
+
+/// `decreaseCF` with a pool id leaves the named market at exactly the new factor in that pool, and changes no other
+/// factor (EBrake.sol:237)
+rule poolDecreaseSetsOnlyThatFactor(
+    env e, address market, uint96 poolId, uint256 newFactor, address anyC, uint96 anyPool, address anyM
+) {
+    uint256 factor0 = factorG[anyC][anyPool][anyM];
+    decreaseCF(e, market, poolId, newFactor);
+    bool named = anyC == COMPTROLLER() && anyPool == poolId && anyM == market;
+    assert factorG[anyC][anyPool][anyM] == (named ? newFactor : factor0);
+}
+
+/// Pool 1 is lowered to a nonzero factor, pool 0 stays above it
+rule poolDecreaseSetsOnlyThatFactorSatisfy(env e, address market, uint96 poolId, uint256 newFactor) {
+    address c = COMPTROLLER();
+    uint256 factor0 = factorG[c][1][market];
+    decreaseCF(e, market, poolId, newFactor);
+    satisfy poolId == 1 && newFactor != 0 && factor0 > newFactor && factorG[c][1][market] == newFactor
+        && factorG[c][0][market] > newFactor;
+}
+
 /// `decreaseCF` without a pool id leaves no listed pool of the market above the new factor (EBrake.sol:194)
 rule decreaseLowersEveryListedPool(env e, address market, uint256 newFactor, uint96 poolId) {
     address c = ownComptroller(market);
