@@ -58,7 +58,8 @@ definition isParty(env e, address long, address short, address who) returns bool
     || who == long || who == short || who == dsaOf(e.msg.sender, long, short);
 
 /// A user call changes no token or vToken balance and no debt of anyone outside the operation, so payouts and account
-/// dust reach only the caller (RelativePositionManager.sol:1294, :1351)
+/// dust reach only the caller. Holds at a treasury percent of 0, the live value (RelativePositionManager.sol:1294,
+/// :1351)
 rule userCallsMoveNobodyElsesAssets(
     env e, method f, address long, address short, address token, address who
 ) filtered { f -> isUserCall(f) } {

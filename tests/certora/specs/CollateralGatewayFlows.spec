@@ -183,7 +183,7 @@ rule collateralSupplySuppliesAllSharesAboveMinimumSatisfy(
 }
 
 /// A supply from collateral changes no token balance of any account other than the caller, the hub and the two markets,
-/// and no source vTokens of anyone but the caller
+/// and no source vTokens of anyone but the caller. Holds at a treasury percent of 0, the live value
 rule collateralSupplyLeavesOthersUnchanged(
     env e, address vToken, uint256 vTokenAmount, address vhMarket, uint256 minShares, address token, address account
 ) {
@@ -406,7 +406,7 @@ rule withdrawWithoutDelegationUsesOnlyWalletSharesSatisfy(
 }
 
 /// A withdrawal changes no token balance of the gateway or of any account other than the caller, the hub and the vh
-/// market, and no vh vTokens of anyone but the caller
+/// market, and no vh vTokens of anyone but the caller. Holds at a treasury percent of 0, the live value
 rule withdrawLeavesOthersUnchanged(
     env e, address vhMarket, uint256 shares, uint256 minAssets, address token, address account
 ) {

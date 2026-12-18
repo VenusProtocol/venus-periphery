@@ -12,6 +12,8 @@ import "TokenSummary.spec";
  * - `mintBehalf` pulls exactly the amount and mints any number of vTokens. `redeemBehalf` burns exactly the tokens named
  *   and pays any amount. `redeemUnderlyingBehalf` burns any number and pays the amount less the treasury cut, rounded
  *   up for the redeemer. `repayBorrowBehalf` pulls the smaller of the amount and the debt.
+ * - Core sends the treasury cut of a redeem to its treasury. This model leaves the cut in the market, so rules on the
+ *   balances of other accounts, or on everything a market pays out, hold at a treasury percent of 0, the live value.
  * - Oracle prices, collateral factors, the treasury percent and the shortfall are any value. Shortfall is read again
  *   after each market call and each accruing read, so it can change with every one of them.
  */

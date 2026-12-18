@@ -60,8 +60,8 @@ rule noReentrySatisfy(env e, method f, calldataarg args) filtered { f -> isUserC
 // ---------------------------------------------------------------- acts only for the caller
 
 /// No user call changes a token balance, BNB balance or debt of anyone but the caller. The contracts the funds pass
-/// through are named in the asserts; `wrapAndSupply` may also give vTokens to the minter it names
-/// (NativeTokenGateway.sol:122, :144, :208, :211)
+/// through are named in the asserts; `wrapAndSupply` may also give vTokens to the minter it names. For the redeems this
+/// holds at a treasury percent of 0, the live value (NativeTokenGateway.sol:122, :144, :208, :211)
 rule userCallTouchesOnlyTheCaller(
     env e, method f, calldataarg args, address minter, address anyToken, address anyMarket, address anyone
 ) filtered { f -> isUserCall(f) } {
@@ -93,8 +93,8 @@ rule userCallTouchesOnlyTheCallerSatisfy(env e, method f, calldataarg args) filt
     satisfy nativeBalances[wbnbModel] != backing0;
 }
 
-/// A redeem pays the caller, in BNB, exactly what the market paid out (NativeTokenGateway.sol:215 to :219). The token
-/// form burns exactly the vTokens the caller named.
+/// A redeem pays the caller, in BNB, exactly what the market paid out, at a treasury percent of 0, the live value
+/// (NativeTokenGateway.sol:215 to :219). The token form burns exactly the vTokens the caller named.
 rule redeemPaysTheCaller(env e, bool underlyingForm, uint256 amount) {
     gatewaySetup(e);
     address vToken = vWNativeToken();

@@ -644,7 +644,7 @@ rule withdrawPaysTheUserSatisfy(
 }
 
 /// A withdrawal changes no token balance, vTokens included, of anyone but the user, the adapter, the router and the
-/// Core market
+/// Core market. Holds at a treasury percent of 0, the live value
 rule withdrawLeavesOtherAccounts(
     env e, address market, uint256 vTokens, PendlePTVaultAdapter.TokenOutput output,
     PendlePTVaultAdapter.LimitOrderData limit,
@@ -800,7 +800,7 @@ rule redeemPaysTheUserSatisfy(
 }
 
 /// A redemption at maturity changes no token balance, vTokens included, of anyone but the user, the adapter, the
-/// router and the Core market
+/// router and the Core market. Holds at a treasury percent of 0, the live value
 rule redeemLeavesOtherAccounts(
     env e, address market, uint256 vTokens, PendlePTVaultAdapter.TokenOutput output,
     address token, address other

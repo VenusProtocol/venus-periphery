@@ -73,8 +73,8 @@ rule deactivationRedeemsEverythingSatisfy(env e, method f, address long, address
     satisfy dsa != long && long0 != 0 && dsa0 != 0;
 }
 
-/// All the long and settlement asset the markets pay for a deactivation reaches the caller
-/// (RelativePositionManager.sol:1351)
+/// All the long and settlement asset the markets pay for a deactivation reaches the caller. Holds at a treasury percent
+/// of 0, the live value (RelativePositionManager.sol:1351)
 rule deactivationPaysCaller(env e, address long, address short) {
     requirePosition(e, long, short);
     address dsa = dsaOf(e.msg.sender, long, short);
