@@ -121,7 +121,8 @@
     "serialize-javascript@^6.0.2": "7.1.4",
     "tmp@0.0.33": "0.2.7",
     "undici@^5.14.0": "6.29.1",
-    "undici@^5.28.5": "6.29.1"
+    "undici@^5.28.5": "6.29.1",
+    "git-log-parser/split2": "^2.2.0"
   },
   "publishConfig": {
     "access": "public",
