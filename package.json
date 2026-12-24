@@ -122,7 +122,10 @@
     "tmp@0.0.33": "0.2.7",
     "undici@^5.14.0": "6.29.1",
     "undici@^5.28.5": "6.29.1",
-    "git-log-parser/split2": "^2.2.0"
+    "git-log-parser/split2": "^2.2.0",
+    "ws@7.4.6": "7.5.16",
+    "ws@8.18.0": "8.23.4",
+    "semver@7.5.4": "7.8.6"
   },
   "publishConfig": {
     "access": "public",
