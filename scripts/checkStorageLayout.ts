@@ -141,19 +141,56 @@ function readFqName(metadata?: string): string | undefined {
  *  unreadable artifact fails its own target instead of taking down the whole run. */
 function targetFor(key: string, relPath: string): Target {
   try {
-    return toTarget(key, readReference(relPath));
+    return toTarget(key, relPath, readReference(relPath));
   } catch (error) {
     return { key, blocked: `artifact could not be read: ${(error as Error).message}` };
   }
 }
 
-function toTarget(key: string, artifact?: Record<string, unknown>): Target {
+function toTarget(key: string, relPath: string, artifact?: Record<string, unknown>): Target {
   if (!artifact) return { key, isNew: true };
   const layout = artifact.storageLayout as { storage?: Record<string, unknown>[] } | undefined;
   if (!layout) return { key, blocked: "deployment artifact records no storageLayout" };
   const fqName = readFqName(artifact.metadata as string | undefined);
   if (!fqName) return { key, blocked: "deployment artifact records no compiler metadata, so its source is unknown" };
-  return { key, fqName, deployed: normalize(layout) };
+  const deployed = normalize(layout);
+  restoreDeployedEnums(deployed, relPath, artifact.solcInputHash as string | undefined);
+  return { key, fqName, deployed };
+}
+
+/**
+ * Raw solc layouts record an enum without its members, and OZ cannot compare an enum without them.
+ * They are read back from the deployed source in `solcInputs/`, so a reordered enum still fails. An
+ * enum not declared exactly one way in that source keeps no members and fails as before.
+ */
+function restoreDeployedEnums(deployed: Layout, relPath: string, solcInputHash?: string): void {
+  const enums = Object.values(deployed.types).filter(type => type.label.startsWith("enum ") && !type.members);
+  if (enums.length === 0 || !solcInputHash) return;
+  const input = readReference(path.posix.join(path.posix.dirname(relPath), "solcInputs", `${solcInputHash}.json`));
+  const sources = Object.values((input?.sources ?? {}) as Record<string, { content: string }>).map(source =>
+    source.content.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, ""),
+  );
+
+  for (const type of enums) {
+    const parts = type.label.slice("enum ".length).split(".");
+    const name = parts[parts.length - 1];
+    const container = parts.length > 1 ? parts[0] : undefined;
+    const declaring = container
+      ? sources.filter(source => new RegExp(`\\b(contract|interface|library)\\s+${container}\\b`).test(source))
+      : sources;
+    const declarations = new Set(
+      declaring.flatMap(source =>
+        [...source.matchAll(new RegExp(`\\benum\\s+${name}\\s*\\{([^}]*)\\}`, "g"))].map(match =>
+          match[1]
+            .split(",")
+            .map(member => member.trim())
+            .filter(Boolean)
+            .join(","),
+        ),
+      ),
+    );
+    if (declarations.size === 1) type.members = [...declarations][0].split(",");
+  }
 }
 
 /**
