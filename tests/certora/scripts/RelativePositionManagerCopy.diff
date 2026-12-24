@@ -1,0 +1,382 @@
+--- contract
++++ copy
+@@ -8,12 +8,18 @@
+ } from "@openzeppelin/contracts-upgradeable/token/ERC20/utils/SafeERC20Upgradeable.sol";
+ import { ClonesUpgradeable } from "@openzeppelin/contracts-upgradeable/proxy/ClonesUpgradeable.sol";
+ import { AccessControlledV8 } from "@venusprotocol/governance-contracts/contracts/Governance/AccessControlledV8.sol";
+-import { IVToken, IComptroller } from "../Interfaces.sol";
++import { IVToken, IComptroller } from "../../../contracts/Interfaces.sol";
+ import { ResilientOracleInterface } from "@venusprotocol/oracle/contracts/interfaces/OracleInterface.sol";
+-import { LeverageStrategiesManager } from "../LeverageManager/LeverageStrategiesManager.sol";
+-import { IRelativePositionManager } from "./IRelativePositionManager.sol";
+-import { IPositionAccount } from "./IPositionAccount.sol";
++import { LeverageStrategiesManager } from "../../../contracts/LeverageManager/LeverageStrategiesManager.sol";
++import { IRelativePositionManager } from "../../../contracts/RelativePositionManager/IRelativePositionManager.sol";
++import { IPositionAccount } from "../../../contracts/RelativePositionManager/IPositionAccount.sol";
+ 
++/*
++ * Copy of contracts/RelativePositionManager/RelativePositionManager.sol for the Prover, which loses track of outside
++ * calls in the via-IR build the contract needs. `_closeWithProfit` and `_closeWithLoss` take their swap arguments as
++ * one struct in memory, so the code compiles without via-IR. Nothing else that runs is changed.
++ */
++
+ /**
+  * @title RelativePositionManager
+  * @author Venus Protocol
+@@ -23,6 +29,13 @@
+  *      and deploys isolated PositionAccount contracts for each position.
+  */
+ contract RelativePositionManager is AccessControlledV8, ReentrancyGuardUpgradeable, IRelativePositionManager {
++    /// @dev Only in this copy: holds the first three arguments of the two close calls in memory
++    struct CloseTarget {
++        IVToken longVToken;
++        IVToken shortVToken;
++        uint256 closeFractionBps;
++    }
++
+     using SafeERC20Upgradeable for IERC20Upgradeable;
+ 
+     /// @dev Success return value for Comptroller operations (e.g. enterMarketBehalf)
+@@ -433,17 +446,18 @@
+         uint256 minAmountOutProfit,
+         bytes calldata swapDataProfit
+     ) external nonReentrant whenNotCompletelyPaused {
+-        _closeWithProfit(
+-            longVToken,
+-            shortVToken,
+-            closeFractionBps,
+-            longAmountToRedeemForRepay,
+-            minAmountOutRepay,
+-            swapDataRepay,
+-            longAmountToRedeemForProfit,
+-            minAmountOutProfit,
+-            swapDataProfit
+-        );
++        CloseTarget memory target;
++        target.longVToken = longVToken;
++        target.shortVToken = shortVToken;
++        target.closeFractionBps = closeFractionBps;
++        CloseWithProfitParams memory params;
++        params.longAmountToRedeemForRepay = longAmountToRedeemForRepay;
++        params.minAmountOutRepay = minAmountOutRepay;
++        params.swapDataRepay = swapDataRepay;
++        params.longAmountToRedeemForProfit = longAmountToRedeemForProfit;
++        params.minAmountOutProfit = minAmountOutProfit;
++        params.swapDataProfit = swapDataProfit;
++        _closeWithProfit(target.longVToken, target.shortVToken, target.closeFractionBps, params);
+     }
+ 
+     /**
+@@ -498,18 +512,19 @@
+         uint256 minAmountOutSecond,
+         bytes calldata swapDataSecond
+     ) external nonReentrant whenNotCompletelyPaused {
+-        _closeWithLoss(
+-            longVToken,
+-            shortVToken,
+-            closeFractionBps,
+-            longAmountToRedeemForFirstSwap,
+-            shortAmountToRepayForFirstSwap,
+-            minAmountOutFirst,
+-            swapDataFirst,
+-            dsaAmountToRedeemForSecondSwap,
+-            minAmountOutSecond,
+-            swapDataSecond
+-        );
++        CloseTarget memory target;
++        target.longVToken = longVToken;
++        target.shortVToken = shortVToken;
++        target.closeFractionBps = closeFractionBps;
++        CloseWithLossParams memory params;
++        params.longAmountToRedeemForFirstSwap = longAmountToRedeemForFirstSwap;
++        params.shortAmountToRepayForFirstSwap = shortAmountToRepayForFirstSwap;
++        params.minAmountOutFirst = minAmountOutFirst;
++        params.swapDataFirst = swapDataFirst;
++        params.dsaAmountToRedeemForSecondSwap = dsaAmountToRedeemForSecondSwap;
++        params.minAmountOutSecond = minAmountOutSecond;
++        params.swapDataSecond = swapDataSecond;
++        _closeWithLoss(target.longVToken, target.shortVToken, target.closeFractionBps, params);
+     }
+ 
+     /**
+@@ -527,17 +542,7 @@
+         IVToken shortVToken,
+         CloseWithProfitParams calldata profitSwapParams
+     ) external nonReentrant whenNotPaused {
+-        _closeWithProfit(
+-            longVToken,
+-            shortVToken,
+-            PROPORTIONAL_CLOSE_MAX,
+-            profitSwapParams.longAmountToRedeemForRepay,
+-            profitSwapParams.minAmountOutRepay,
+-            profitSwapParams.swapDataRepay,
+-            profitSwapParams.longAmountToRedeemForProfit,
+-            profitSwapParams.minAmountOutProfit,
+-            profitSwapParams.swapDataProfit
+-        );
++        _closeWithProfit(longVToken, shortVToken, PROPORTIONAL_CLOSE_MAX, profitSwapParams);
+         _deactivatePosition(longVToken, shortVToken);
+     }
+ 
+@@ -556,18 +561,7 @@
+         IVToken shortVToken,
+         CloseWithLossParams calldata lossSwapParams
+     ) external nonReentrant whenNotPaused {
+-        _closeWithLoss(
+-            longVToken,
+-            shortVToken,
+-            PROPORTIONAL_CLOSE_MAX,
+-            lossSwapParams.longAmountToRedeemForFirstSwap,
+-            lossSwapParams.shortAmountToRepayForFirstSwap,
+-            lossSwapParams.minAmountOutFirst,
+-            lossSwapParams.swapDataFirst,
+-            lossSwapParams.dsaAmountToRedeemForSecondSwap,
+-            lossSwapParams.minAmountOutSecond,
+-            lossSwapParams.swapDataSecond
+-        );
++        _closeWithLoss(longVToken, shortVToken, PROPORTIONAL_CLOSE_MAX, lossSwapParams);
+         _deactivatePosition(longVToken, shortVToken);
+     }
+ 
+@@ -892,35 +886,25 @@
+      * @param longVToken The vToken market for the long asset.
+      * @param shortVToken The vToken market for the short asset.
+      * @param closeFractionBps Fraction of the position to close, in basis points.
+-     * @param longAmountToRedeemForRepay Long amount to redeem and use for the repay leg.
+-     * @param minAmountOutRepay Minimum SHORT amount that must be received for the repay leg swap.
+-     * @param swapDataRepay Encoded swap data for the LONG → SHORT repay leg.
+-     * @param longAmountToRedeemForProfit Long amount to redeem and use for the profit leg.
+-     * @param minAmountOutProfit Minimum DSA amount that must be received for the profit leg swap.
+-     * @param swapDataProfit Encoded swap data for the LONG → DSA profit leg.
++     * @param params Swap amounts, minimums and calldata
+      */
+     function _closeWithProfit(
+         IVToken longVToken,
+         IVToken shortVToken,
+         uint256 closeFractionBps,
+-        uint256 longAmountToRedeemForRepay,
+-        uint256 minAmountOutRepay,
+-        bytes calldata swapDataRepay,
+-        uint256 longAmountToRedeemForProfit,
+-        uint256 minAmountOutProfit,
+-        bytes calldata swapDataProfit
++        CloseWithProfitParams memory params
+     ) internal {
+         Position storage position = _getActivePosition(msg.sender, address(longVToken), address(shortVToken));
+ 
+         uint256 amountToRepay = _validateProfitClose(
+             position,
+             closeFractionBps,
+-            longAmountToRedeemForRepay + longAmountToRedeemForProfit,
+-            minAmountOutRepay
++            params.longAmountToRedeemForRepay + params.longAmountToRedeemForProfit,
++            params.minAmountOutRepay
+         );
+ 
+         // Validate repay leg against long collateral bucket in the shared pool (DSA==long only).
+-        _validateSharedPoolRedeemAmounts(position, longAmountToRedeemForRepay, 0);
++        _validateSharedPoolRedeemAmounts(position, params.longAmountToRedeemForRepay, 0);
+ 
+         address positionAccount = position.positionAccount;
+ 
+@@ -928,24 +912,24 @@
+         if (amountToRepay > 0) {
+             IPositionAccount(positionAccount).exitLeverage(
+                 longVToken,
+-                longAmountToRedeemForRepay,
++                params.longAmountToRedeemForRepay,
+                 shortVToken,
+                 amountToRepay,
+-                minAmountOutRepay,
+-                swapDataRepay
++                params.minAmountOutRepay,
++                params.swapDataRepay
+             );
+         }
+ 
+         // Realize profit: redeem longAmountToRedeemForProfit and swap to DSA (converted to principal)
+-        if (longAmountToRedeemForProfit > 0) {
++        if (params.longAmountToRedeemForProfit > 0) {
+             _redeemLongAndSwapToDSA(
+                 position,
+                 positionAccount,
+                 longVToken,
+                 IVToken(position.dsaVToken),
+-                longAmountToRedeemForProfit,
+-                minAmountOutProfit,
+-                swapDataProfit
++                params.longAmountToRedeemForProfit,
++                params.minAmountOutProfit,
++                params.swapDataProfit
+             );
+         }
+ 
+@@ -963,7 +947,7 @@
+             position.cycleId,
+             closeFractionBps,
+             amountToRepay,
+-            longAmountToRedeemForRepay + longAmountToRedeemForProfit,
++            params.longAmountToRedeemForRepay + params.longAmountToRedeemForProfit,
+             0,
+             longDustRedeemed
+         );
+@@ -977,25 +961,13 @@
+      * @param longVToken The vToken market for the long asset.
+      * @param shortVToken The vToken market for the short asset.
+      * @param closeFractionBps Fraction of the position to close, in basis points.
+-     * @param longAmountToRedeemForFirstSwap Long amount to redeem for the first (exit leverage) swap.
+-     * @param shortAmountToRepayForFirstSwap Short amount expected from the first swap to repay debt.
+-     * @param minAmountOutFirst Minimum SHORT amount that must be received from the first swap.
+-     * @param swapDataFirst Encoded swap data for the first LONG → SHORT swap.
+-     * @param dsaAmountToRedeemForSecondSwap DSA amount to redeem for the second swap (principal leg).
+-     * @param minAmountOutSecond Minimum SHORT amount that must be received from the second swap.
+-     * @param swapDataSecond Encoded swap data for the second DSA → SHORT swap.
++     * @param params Swap amounts, minimums and calldata
+      */
+     function _closeWithLoss(
+         IVToken longVToken,
+         IVToken shortVToken,
+         uint256 closeFractionBps,
+-        uint256 longAmountToRedeemForFirstSwap,
+-        uint256 shortAmountToRepayForFirstSwap,
+-        uint256 minAmountOutFirst,
+-        bytes calldata swapDataFirst,
+-        uint256 dsaAmountToRedeemForSecondSwap,
+-        uint256 minAmountOutSecond,
+-        bytes calldata swapDataSecond
++        CloseWithLossParams memory params
+     ) internal {
+         Position storage position = _getActivePosition(msg.sender, address(longVToken), address(shortVToken));
+ 
+@@ -1003,15 +975,19 @@
+         if (shortVToken.borrowBalanceCurrent(positionAccount) == 0) revert ZeroDebt();
+ 
+         // Validate both close legs against their respective buckets in the shared pool (DSA==long only).
+-        _validateSharedPoolRedeemAmounts(position, longAmountToRedeemForFirstSwap, dsaAmountToRedeemForSecondSwap);
++        _validateSharedPoolRedeemAmounts(
++            position,
++            params.longAmountToRedeemForFirstSwap,
++            params.dsaAmountToRedeemForSecondSwap
++        );
+ 
+         uint256 amountToRepaySecond = _validateLossClose(
+             position,
+             closeFractionBps,
+-            longAmountToRedeemForFirstSwap,
+-            shortAmountToRepayForFirstSwap,
+-            minAmountOutFirst,
+-            minAmountOutSecond
++            params.longAmountToRedeemForFirstSwap,
++            params.shortAmountToRepayForFirstSwap,
++            params.minAmountOutFirst,
++            params.minAmountOutSecond
+         );
+ 
+         // Snapshot short balance before close legs to measure only operation-produced dust.
+@@ -1019,14 +995,14 @@
+         uint256 accountShortBalanceBefore = IERC20Upgradeable(shortUnderlying).balanceOf(positionAccount);
+ 
+         // 1. First exitLeverage (long → short): repay first leg of short debt from long collateral.
+-        if (longAmountToRedeemForFirstSwap > 0) {
++        if (params.longAmountToRedeemForFirstSwap > 0) {
+             IPositionAccount(positionAccount).exitLeverage(
+                 longVToken,
+-                longAmountToRedeemForFirstSwap,
++                params.longAmountToRedeemForFirstSwap,
+                 shortVToken,
+-                shortAmountToRepayForFirstSwap,
+-                minAmountOutFirst,
+-                swapDataFirst
++                params.shortAmountToRepayForFirstSwap,
++                params.minAmountOutFirst,
++                params.swapDataFirst
+             );
+         }
+ 
+@@ -1036,10 +1012,10 @@
+             positionAccount,
+             IVToken(position.dsaVToken),
+             shortVToken,
+-            dsaAmountToRedeemForSecondSwap,
++            params.dsaAmountToRedeemForSecondSwap,
+             amountToRepaySecond,
+-            minAmountOutSecond,
+-            swapDataSecond
++            params.minAmountOutSecond,
++            params.swapDataSecond
+         );
+ 
+         // Verify short dust produced by this operation does not exceed proportional tolerance.
+@@ -1048,7 +1024,7 @@
+             positionAccount,
+             shortUnderlying,
+             accountShortBalanceBefore,
+-            shortAmountToRepayForFirstSwap + amountToRepaySecond
++            params.shortAmountToRepayForFirstSwap + amountToRepaySecond
+         );
+ 
+         // Transfer any dust from LM (sent to position account) to user
+@@ -1065,8 +1041,8 @@
+             positionAccount,
+             position.cycleId,
+             closeFractionBps,
+-            shortAmountToRepayForFirstSwap + amountToRepaySecond,
+-            longAmountToRedeemForFirstSwap,
++            params.shortAmountToRepayForFirstSwap + amountToRepaySecond,
++            params.longAmountToRedeemForFirstSwap,
+             dsaAmountRedeemed,
+             longDustRedeemed
+         );
+@@ -1163,7 +1139,7 @@
+         IVToken dsaVToken,
+         uint256 amountToRedeem,
+         uint256 minAmountOutProfit,
+-        bytes calldata swapDataProfit
++        bytes memory swapDataProfit
+     ) internal {
+         IERC20Upgradeable longUnderlying = IERC20Upgradeable(longVToken.underlying());
+         IERC20Upgradeable dsaUnderlying = IERC20Upgradeable(dsaVToken.underlying());
+@@ -1176,8 +1152,10 @@
+         } else {
+             // Redeem long underlying from the position account to this contract
+             uint256 balanceBefore = longUnderlying.balanceOf(address(this));
+-            uint256 err = longVToken.redeemUnderlyingBehalf(positionAccount, amountToRedeem);
+-            if (err != SUCCESS) revert RedeemBehalfFailed(err);
++            {
++                uint256 err = longVToken.redeemUnderlyingBehalf(positionAccount, amountToRedeem);
++                if (err != SUCCESS) revert RedeemBehalfFailed(err);
++            }
+             uint256 amountReceived = longUnderlying.balanceOf(address(this)) - balanceBefore;
+ 
+             uint256 amountOut = _performSwap(
+@@ -1191,8 +1169,10 @@
+             // Supply the received DSA underlying as additional principal to the same position account.
+             balanceBefore = dsaVToken.balanceOf(positionAccount);
+             dsaUnderlying.forceApprove(address(dsaVToken), amountOut);
+-            uint256 mintError = dsaVToken.mintBehalf(positionAccount, amountOut);
+-            if (mintError != SUCCESS) revert MintBehalfFailed(mintError);
++            {
++                uint256 mintError = dsaVToken.mintBehalf(positionAccount, amountOut);
++                if (mintError != SUCCESS) revert MintBehalfFailed(mintError);
++            }
+             vTokensMinted = dsaVToken.balanceOf(positionAccount) - balanceBefore;
+             // Ensure mint actually produced vTokens
+             if (vTokensMinted == 0) revert ZeroVTokensMinted();
+@@ -1225,7 +1205,7 @@
+         uint256 dsaAmountToRedeem,
+         uint256 amountToRepaySecond,
+         uint256 minAmountOutSecond,
+-        bytes calldata swapDataSecond
++        bytes memory swapDataSecond
+     ) internal returns (uint256 dsaAmountRedeemed) {
+         if (amountToRepaySecond == 0) return 0;
+ 
+@@ -1400,7 +1380,7 @@
+         uint256 amountIn,
+         IERC20Upgradeable tokenOut,
+         uint256 minAmountOut,
+-        bytes calldata param
++        bytes memory param
+     ) internal returns (uint256 amountOut) {
+         address swapHelperAddr = address(LEVERAGE_MANAGER.swapHelper());
+         tokenIn.safeTransfer(swapHelperAddr, amountIn);
